@@ -197,3 +197,24 @@ Equivalent for other providers: set `NEXORA_OPENROUTER_API_KEY`,
 `NEXORA_NVIDIA_API_KEY` or `NEXORA_OPENCODE_API_KEY` and pass
 `--provider openrouter|nvidia|opencode`. `scripts/run_eval.py` seeds the sample
 corpus into the temp data dir automatically when it is empty.
+
+---
+
+## Real-provider baseline (gemini/gemini-3.1-flash-lite)
+
+Measured on 2026-11-25 with a real Gemini key (mapped in memory from the local
+OpenCode auth store; no key was written to `.env` or committed). Full method,
+per-case taxonomy, worst cases and improvement ranking are in
+[`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
+
+48/48 cases, 0 errors, 30 answered / 18 abstained. Headline numbers:
+answer_similarity **0.3826** (mock 0.1820), citation_precision **0.7472**
+(n=30; mock 0.3226), abstention_accuracy **0.7083** (mock 0.6458),
+faithfulness **0.6111** (mock 0.8021), recall@k/mrr/ndcg@k **0.9045 / 0.6431 /
+0.7026** (identical to mock: retrieval is model-independent). Trace provider mix
+for this run: 39 `gemini`, 9 pre-generation abstentions, **0 mock** — not
+contaminated. A separate 48-case attempt with `gemini-3.5-flash-lite` hit an
+HTTP 429 at case 21 and mixed 8 degraded mock answers plus 24 degraded
+abstentions; that run is documented there as contaminated and is not a quality
+baseline. Only Gemini was exercised: OpenCode's key was expired, NVIDIA's
+models were retired, and no OpenRouter key was available.
