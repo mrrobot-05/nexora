@@ -20,7 +20,12 @@ from nexora.ingestion.chunking import count_tokens
 from nexora.llm.base import Message
 from nexora.models import RetrievedChunk
 from nexora.validation.citations import split_sentences
-from nexora.validation.injection import SYSTEM_HARDENING, sanitize_document_text, wrap_untrusted
+from nexora.validation.injection import (
+    SYSTEM_HARDENING,
+    is_redaction_marker,
+    sanitize_document_text,
+    wrap_untrusted,
+)
 
 #: Deterministic provider context markers (nexora.llm.providers).
 CONTEXT_OPEN = "<<CONTEXT>>"
@@ -96,18 +101,19 @@ def _clean_field(value: str) -> str:
     return " ".join(sanitize_document_text(str(value))[0].split())
 
 
-def _lead_excerpt(text: str) -> str:
-    """Return a short, verbatim lead of at least :data:`MIN_LEAD_WORDS` words.
+def _lead_excerpt(text: str, filename: str = "") -> str:
+    """Return a short lead for the numbered header, never a raw finding.
 
-    The deterministic provider takes the first sentence with four or more words
-    from a passage.  We therefore put such a sentence at the very start of the
-    numbered header.  Sentences are accumulated until the word floor is reached;
-    if the passage has no punctuated sentence at all the whole (verbatim) text is
-    used, which the provider also accepts via its fallback.
+    Passages arrive already redacted. If a redaction marker is present the lead
+    is simply the first 120 characters of the clean text (falling back to the
+    file name), so a header can never be derived from a removed instruction.
+    Otherwise the deterministic provider's four-word sentence rule applies.
     """
     flat = " ".join(text.split())
     if not flat:
-        return ""
+        return filename
+    if is_redaction_marker(flat):
+        return flat[:120].strip() or filename
     lead_parts: list[str] = []
     for sentence in split_sentences(flat):
         lead_parts.append(sentence)
@@ -149,8 +155,8 @@ def render_context(
             page=passage.page,
             section=passage.section,
         )
-        lead = _lead_excerpt(clean_text)
         filename = _clean_field(passage.filename) or "-"
+        lead = _lead_excerpt(clean_text, filename)
         page = str(passage.page) if passage.page is not None else "-"
         section = _clean_field(passage.section) if passage.section else "-"
         header = f"[{len(kept) + 1}] {lead} file={filename} page={page} section={section}".rstrip()

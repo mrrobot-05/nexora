@@ -43,6 +43,9 @@ class FakeNodes:
     async def retrieve(self, state):
         return self._visit("retrieve")
 
+    async def screen_passages(self, state):
+        return self._visit("screen_passages")
+
     async def grade(self, state):
         return self._visit("grade")
 
@@ -98,7 +101,8 @@ def test_topology_contains_both_loops(workflow):
     edges = {(edge.source, edge.target) for edge in compiled.edges}
     assert ("__start__", "parse_query") in edges
     assert ("parse_query", "retrieve") in edges
-    assert ("retrieve", "grade") in edges
+    assert ("retrieve", "screen_passages") in edges
+    assert ("screen_passages", "grade") in edges
     # The retrieval loop: grade -> rewrite -> retrieve (retrieve is reachable twice).
     assert ("grade", "rewrite") in edges
     assert ("rewrite", "retrieve") in edges
@@ -136,6 +140,7 @@ def test_branch_sufficient_first_try(tmp_settings):
     assert nodes.visits == [
         "parse_query",
         "retrieve",
+        "screen_passages",
         "grade",
         "build_context",
         "generate",

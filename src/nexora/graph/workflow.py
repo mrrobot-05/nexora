@@ -43,6 +43,7 @@ RECURSION_LIMIT = 40
 NODE_NAMES = (
     "parse_query",
     "retrieve",
+    "screen_passages",
     "grade",
     "rewrite",
     "build_context",
@@ -142,7 +143,8 @@ def build_workflow(nodes: GraphNodes, settings: Settings) -> Any:
 
     workflow.add_edge(START, "parse_query")
     workflow.add_edge("parse_query", "retrieve")
-    workflow.add_edge("retrieve", "grade")
+    workflow.add_edge("retrieve", "screen_passages")
+    workflow.add_edge("screen_passages", "grade")
     workflow.add_conditional_edges(
         "grade",
         route_after_grade,

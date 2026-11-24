@@ -185,9 +185,13 @@ class GraphState(TypedDict, total=False):
       degraded_reason  str | None — human-readable reason for the degradation,
                        carried into ``validation.reasons`` by the abstain node.
       metrics          dict[str, Any] — per-node latency/timing telemetry.
-       quarantined      list[dict] — quarantined passage records.
-       injection_mitigated bool — injection detected but neutralised by
-                        quarantine / quoted-example downgrade.
+       quarantined      list[dict] — passages dropped by screening because
+                        redaction left too little usable text.
+       injection_mitigated bool — injection detected and neutralised by
+                        redaction; surviving evidence is usable.
+       findings         list[dict] — all injection findings from screening.
+       redactions       list[dict] — per-passage redaction records.
+       injection_reasons list[str] — human-readable redaction/quarantine notes.
     """
 
     request: QueryRequest
@@ -202,12 +206,16 @@ class GraphState(TypedDict, total=False):
     retrieval_loops: int
     repair_loops: int
     context: str
-    #: Passages excluded by build_context because of a live high-severity
-    #: injection finding: chunk_id / categories / reason per entry.
+    #: Passages dropped by screen_passages because redaction left too little
+    #: usable text: chunk_id / categories / reason per entry.
     quarantined: list[dict[str, Any]]
-    #: Injection was detected but mitigated (quarantine or quoted-example
-    #: downgrade); surviving evidence is usable, so no abstention is implied.
+    #: Injection was detected and redacted before any prompt was rendered;
+    #: surviving evidence is usable, so no abstention is implied.
     injection_mitigated: bool
+    #: Diagnostics from screening: every finding and every applied redaction.
+    findings: list[dict[str, Any]]
+    redactions: list[dict[str, Any]]
+    injection_reasons: list[str]
     draft_answer: str
     parsed_citations: list[Citation]
     validation: ValidationResult

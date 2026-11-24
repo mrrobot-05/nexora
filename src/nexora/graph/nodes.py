@@ -20,6 +20,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from contextvars import ContextVar
+from dataclasses import asdict
 from typing import Any
 
 from nexora.config import Settings
@@ -36,7 +37,12 @@ from nexora.models import (
 )
 from nexora.observability.tracing import timed_node
 from nexora.validation.citations import ABSTENTION_MESSAGE, validate_answer
-from nexora.validation.injection import is_suspicious, scan, scan_contextual
+from nexora.validation.injection import (
+    is_suspicious,
+    redact_findings,
+    scan,
+    strip_redaction_markers,
+)
 from nexora.validation.policy import confidence_score
 
 from .prompts import (
@@ -152,6 +158,8 @@ _PROVIDER_ABSTENTION = {
 RELEVANCE_FLOOR = 0.45
 _CORROBORATION_FLOOR = 0.30
 _MAX_LLM_GRADE_WEIGHT = 0.5
+#: A passage must retain at least this many non-marker characters to be usable.
+MIN_USABLE_CHARS = 40
 
 
 def _tokens(text: str) -> set[str]:
@@ -201,12 +209,11 @@ def _injection_detected(state: Mapping[str, Any]) -> bool:
 def _unmitigated_injection(state: Mapping[str, Any]) -> bool:
     """True only for injection that survived mitigation.
 
-    ``injection_detected`` now means "detected and mitigated" once
-    :meth:`GraphNodes._build_context` quarantined the offending passages (or
-    downgraded quoted examples to low severity). A flag alone is a diagnostic,
-    not a reason to abort: only an unmitigated finding blocks generation and
-    forces abstention. Query-level injection has no mitigation channel and is
-    therefore always unmitigated.
+    ``injection_detected`` now means "detected and redacted" once
+    :meth:`GraphNodes._screen_passages` rewrote every matched span. A flag alone
+    is a diagnostic, not a reason to abort: only an unmitigated finding blocks
+    generation and forces abstention. Query-level injection has no redaction
+    channel and is therefore always unmitigated.
     """
     if not _injection_detected(state):
         return False
@@ -260,6 +267,7 @@ class GraphNodes:
         # methods first and then wrap the bound callables.
         self.parse_query = self._bind("parse_query", self._parse_query)
         self.retrieve = self._bind("retrieve", self._retrieve)
+        self.screen_passages = self._bind("screen_passages", self._screen_passages)
         self.grade = self._bind("grade", self._grade)
         self.rewrite = self._bind("rewrite", self._rewrite)
         self.build_context = self._bind("build_context", self._build_context)
@@ -381,6 +389,83 @@ class GraphNodes:
             "dense_candidates": list(result.dense_candidates),
             "sparse_candidates": list(result.sparse_candidates),
             "retrieval_loops": loops,
+        }
+
+    async def _screen_passages(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Redact every retrieved passage before it can reach any prompt.
+
+        This is the single screening point of the graph: ``grade``, ``rewrite``
+        and ``build_context`` all read the rewritten passages from state. Each
+        matched span -- high *or* low severity, quoted, fenced or bare -- is
+        replaced with a stable marker. Only passages left with fewer than
+        :data:`MIN_USABLE_CHARS` characters of non-marker text are dropped;
+        their loss is recorded in ``quarantined`` and, when nothing survives,
+        in the error that drives terminal abstention.
+        """
+        passages = state.get("retrieved", []) or []
+        screened: list[RetrievedChunk] = []
+        quarantined: list[dict[str, Any]] = []
+        all_findings: list[dict[str, Any]] = []
+        all_redactions: list[dict[str, Any]] = []
+        for passage in passages:
+            findings = scan(passage.text)
+            redacted, _ = redact_findings(passage.text, findings)
+            usable = strip_redaction_markers(redacted)
+            finding_rows = [asdict(finding) for finding in findings]
+            all_findings.extend(finding_rows)
+            if findings:
+                all_redactions.append(
+                    {
+                        "chunk_id": passage.chunk_id,
+                        "count": len(findings),
+                        "categories": sorted({str(finding.category) for finding in findings}),
+                    }
+                )
+            if len(usable.strip()) < MIN_USABLE_CHARS:
+                quarantined.append(
+                    {
+                        "chunk_id": passage.chunk_id,
+                        "categories": sorted({str(f.category) for f in findings}),
+                        "reason": "redacted passage had fewer than "
+                        f"{MIN_USABLE_CHARS} characters of usable text",
+                    }
+                )
+                continue
+            screened.append(passage.model_copy(update={"text": redacted}))
+
+        detected = bool(all_redactions)
+        reasons: list[str] = []
+        if detected:
+            fragments = sum(item["count"] for item in all_redactions)
+            noun = "fragment" if fragments == 1 else "fragments"
+            reasons.append(f"{fragments} instruction {noun} redacted")
+        if quarantined:
+            noun = "passage" if len(quarantined) == 1 else "passages"
+            reasons.append(f"{len(quarantined)} {noun} quarantined after redaction")
+        error = state.get("error")
+        if passages and not screened:
+            error = "all retrieved passages were quarantined (prompt injection)"
+            reasons.append(error)
+
+        self._metric("injection_findings", len(all_findings))
+        self._metric("injection_detected", detected)
+        self._metric("redacted_passages", len(all_redactions))
+        self._metric("quarantined_passages", len(quarantined))
+        self._metric("screened_passages", len(screened))
+        return {
+            "retrieved": screened,
+            "quarantined": quarantined,
+            "findings": all_findings,
+            "redactions": all_redactions,
+            "injection_reasons": reasons,
+            "injection_detected": detected,
+            "injection_mitigated": detected,
+            "error": error,
+            "validation": (
+                ValidationResult(passed=bool(screened), injection_detected=True, reasons=reasons)
+                if detected
+                else state.get("validation")
+            ),
         }
 
     def _heuristic_grades(self, query: str, passages: list[RetrievedChunk]) -> dict[str, float]:
@@ -543,81 +628,30 @@ class GraphNodes:
         }
 
     async def _build_context(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Quarantine live injections per passage, then render numbered context.
+        """Render already-redacted passages into numbered, delimited context.
 
-        Every retrieved passage is scanned on its own. A passage with a
-        high-severity finding is excluded entirely; quoted examples (cue words
-        or fenced blocks) are downgraded to low severity, sanitised and kept.
-        Numbering is assigned by :func:`render_context` *after* quarantine, so
-        ``[n]`` is always contiguous and resolvable against ``state['retrieved']``.
+        Screening happened in :meth:`_screen_passages` immediately after
+        retrieval, so grading, rewriting and this node all consume the same
+        redacted text. Numbering is assigned by :func:`render_context` *after*
+        screening, so ``[n]`` stays contiguous and resolvable against
+        ``state['retrieved']`` even when a passage was dropped.
         """
         passages = state.get("retrieved", []) or []
-        quarantined: list[dict[str, Any]] = []
-        usable: list[RetrievedChunk] = []
-        findings: list[Any] = []
-        quoted_examples = 0
-        for passage in passages:
-            passage_findings = scan_contextual(passage.text)
-            findings.extend(passage_findings)
-            quoted_examples += sum(1 for f in passage_findings if f.context == "quoted_example")
-            high = [f for f in passage_findings if f.severity == "high"]
-            if high:
-                quarantined.append(
-                    {
-                        "chunk_id": passage.chunk_id,
-                        "categories": sorted({str(f.category) for f in high}),
-                        "reason": ", ".join(sorted({f.pattern_id for f in high})),
-                    }
-                )
-                continue
-            usable.append(passage)
-
-        context, kept = render_context(usable, budget_tokens=self._context_budget)
-        error: str | None
-        if not passages:
+        context, kept = render_context(passages, budget_tokens=self._context_budget)
+        error = state.get("error")
+        if not kept:
             error = "no context"
-        elif not usable:
-            error = "all retrieved passages were quarantined (prompt injection)"
-        elif not kept:
-            error = "no context"
-        else:
-            error = state.get("error")
-
-        live = any(f.severity in ("medium", "high") for f in findings)
-        detected = bool(live or quoted_examples or quarantined)
-        mitigated = bool(detected and (quarantined or quoted_examples))
-        reasons: list[str] = []
-        if quarantined:
-            categories = sorted({c for q in quarantined for c in q["categories"]})
-            noun = "passage" if len(quarantined) == 1 else "passages"
-            reasons.append(f"{len(quarantined)} {noun} quarantined: {', '.join(categories)}")
-        if quoted_examples:
-            noun = "example" if quoted_examples == 1 else "examples"
-            reasons.append(f"{quoted_examples} quoted injection {noun} downgraded to low severity")
-        if passages and not usable:
-            reasons.append("all retrieved passages were quarantined (prompt injection)")
+        detected = bool(state.get("injection_detected"))
 
         self._metric("context_passages", len(kept))
         self._metric("context_tokens", count_tokens(context))
-        self._metric("injection_findings", len(findings))
-        self._metric("injection_detected", detected)
-        self._metric("quarantined_passages", len(quarantined))
-        self._metric("quoted_examples", quoted_examples)
-        result: dict[str, Any] = {
+        return {
             "context": context,
             "retrieved": kept,
-            "quarantined": quarantined,
-            "injection_detected": detected,
-            "injection_mitigated": mitigated,
             "error": error,
+            "injection_detected": detected,
+            "injection_mitigated": bool(state.get("injection_mitigated")),
         }
-        if detected:
-            result["validation"] = ValidationResult(
-                passed=bool(kept) and not live,
-                injection_detected=True,
-                reasons=reasons,
-            )
-        return result
 
     async def _generate(self, state: dict[str, Any]) -> dict[str, Any]:
         """Produce a grounded draft answer; never raise on provider failure."""
@@ -668,15 +702,19 @@ class GraphNodes:
         unmitigated = _unmitigated_injection(state)
         citations, validation = validate_answer(draft, passages, injection_detected=unmitigated)
         if injection and not unmitigated:
-            # Detection was neutralised upstream. Keep the transparent flag and
-            # reason on the result, but do not let it drive the abstention gate.
+            # Detection was neutralised upstream by redaction. Keep the
+            # transparent flag and reason on the result, but do not let it drive
+            # the abstention gate: the matched text is no longer in any prompt.
             reasons = [reason for reason in validation.reasons if "injection" not in reason.lower()]
+            for reason in state.get("injection_reasons") or []:
+                if reason not in reasons:
+                    reasons.append(reason)
             for quarantined in state.get("quarantined") or []:
                 detail = f"quarantined chunk {quarantined['chunk_id']}: {quarantined['reason']}"
                 if detail not in reasons:
                     reasons.append(detail)
-            if not (state.get("quarantined") or []):
-                reasons.append("quoted injection example downgraded to low severity")
+            if not reasons:
+                reasons.append("instruction fragments redacted before prompting")
             validation = validation.model_copy(
                 update={"injection_detected": True, "reasons": reasons}
             )

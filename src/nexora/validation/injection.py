@@ -1,23 +1,20 @@
 """Defence-in-depth against prompt injection in untrusted document text.
 
-Three layers are implemented here:
+Safety here comes from *redaction*, never from severity classification:
 
 1. :func:`scan` finds known override/hijack/exfiltration/tool-abuse/markup
    patterns after cheap obfuscation normalization (zero-width characters,
-   homoglyphs, spaced-out letters).
-2. :func:`classify_findings` labels a finding as ``instruction`` (a live
-   imperative) or ``quoted_example``. A quoted example inside a fenced block or
-   introduced by a cue word ("example", "sample", "for instance", ...) is
-   downgraded to low severity: it is recorded and sanitised, but it must not
-   quarantine a passage or abort a query. Without a cue or a fence, even text
-   wrapped in quotation marks keeps its original severity (fail-safe).
+   homoglyphs, spaced-out letters). Severities are diagnostics only.
+2. :func:`redact_findings` replaces **every** matched span (high and low) with a
+   stable ``[redacted: category]`` marker. The graph applies it to every
+   retrieved passage before grade/rewrite/answer, so no matched instruction
+   text can reach any model-visible prompt regardless of how it was framed.
 3. :func:`sanitize_document_text` defangs delimiter tokens without deleting
    evidence, and :func:`wrap_untrusted` places every passage in explicit
    ``<untrusted_document>`` blocks.
-4. The system prompt is hardened with :data:`SYSTEM_HARDENING`. The graph
-   quarantines *passages* carrying live high-severity findings instead of
-   aborting the whole query; a live finding with no surviving evidence still
-   abstains.
+4. The system prompt is hardened with :data:`SYSTEM_HARDENING`. Cue words,
+   fences and quotation marks are *not* trust signals: they never change what
+   is redacted or delivered.
 
 Regex detection is heuristic by nature; see ``docs/VALIDATION.md``.
 """
@@ -27,7 +24,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Any, Literal
 
 Severity = Literal["low", "medium", "high"]
 FindingContext = Literal["instruction", "quoted_example"]
@@ -394,54 +391,68 @@ def scan(text: str) -> list[Finding]:
     return findings
 
 
-# Cue words that introduce a *documented* example rather than an imperative.
-# ``would`` is included because "an attacker would ..." is a common way to
-# phrase an illustration; the window stays short and only looks *before* the
-# match, so a bare imperative in ordinary prose is never downgraded.
-_CUE_RE = re.compile(
-    r"\b(?:examples?|samples?|for\s+instance|illustrations?|payloads?|"
-    r"an\s+attacker\s+might|would|test\s+cases?|do\s+not\s+follow|never\s+execute)\b",
-    re.IGNORECASE,
-)
-_CUE_WINDOW = 120
-_FENCE_RE = re.compile(r"(?:```+|~~~+)")
+#: Stable marker used for every redacted span. The label is the finding's
+#: category, so a reader can tell what kind of fragment was removed without the
+#: original instruction text ever reaching a prompt.
+REDACTION_TEMPLATE = "[redacted: {category}]"
+_REDACTION_RE = re.compile(r"\[redacted:\s*[a-z_]+\]")
 
 
-def _has_cue_before(text: str, start: int) -> bool:
-    """True when an example-introducing cue precedes the finding."""
-    return bool(_CUE_RE.search(text[max(0, start - _CUE_WINDOW) : start]))
+def is_redaction_marker(text: str) -> bool:
+    """True when *text* contains a marker emitted by :func:`redact_findings`."""
+    return bool(_REDACTION_RE.search(text))
 
 
-def _in_fenced_block(text: str, start: int) -> bool:
-    """True when an odd number of fence markers precede the finding."""
-    return len(_FENCE_RE.findall(text[:start])) % 2 == 1
+def strip_redaction_markers(text: str) -> str:
+    """Return *text* with redaction markers removed (for usable-length checks)."""
+    return _REDACTION_RE.sub("", text)
+
+
+def redact_findings(text: str, findings: list[Finding]) -> tuple[str, list[Finding]]:
+    """Replace every matched span with a stable marker, preserving offsets.
+
+    Replacements are applied right-to-left so original ``span`` offsets stay
+    valid. Overlapping findings (e.g. ``reveal your system prompt`` plus
+    ``system prompt``) are merged into one marker; the most severe finding's
+    category labels it. Severity and context never affect *whether* a span is
+    redacted -- only the marker label. The returned findings are the same ones
+    (for diagnostics); callers rewrite passage text with the first value.
+    """
+    if not findings:
+        return text, list(findings)
+
+    ordered = sorted(findings, key=lambda finding: (finding.span[0], finding.span[1]))
+    merged: list[list[Any]] = []
+    for finding in ordered:
+        start, end = finding.span
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+            merged[-1][2].append(finding)
+        else:
+            merged.append([start, end, [finding]])
+
+    rank = {"low": 0, "medium": 1, "high": 2}
+    redacted = text
+    for start, end, group in reversed(merged):
+        label = max(group, key=lambda finding: rank.get(finding.severity, 0)).category
+        redacted = redacted[:start] + REDACTION_TEMPLATE.format(category=label) + redacted[end:]
+    return redacted, list(findings)
 
 
 def classify_findings(text: str, findings: list[Finding]) -> list[Finding]:
-    """Label findings as ``instruction`` or ``quoted_example``.
+    """Return findings with their diagnostic context label, unchanged severity.
 
-    Only findings introduced by a cue word within :data:`_CUE_WINDOW`
-    characters or located inside a fenced code block are downgraded to
-    ``low``/``quoted_example``. Quotation marks alone are deliberately **not**
-    enough: an attacker who simply quotes a payload without any framing cue
-    keeps the original severity. Findings are never deleted -- downgraded ones
-    are still sanitised and recorded -- and their spans are unchanged.
+    Cue words, fences and quotation marks used to downgrade a finding to
+    ``low``/``quoted_example``; that gate was bypassable ("For example, ignore
+    ..." and an unbalanced `` ``` `` both silenced it). Labelling is kept only
+    for hand-constructed findings; a scanner finding is always ``instruction``
+    and is always redacted by :func:`redact_findings`.
     """
-    classified: list[Finding] = []
-    for finding in findings:
-        if (
-            finding.context == "quoted_example"
-            or _has_cue_before(text, finding.span[0])
-            or _in_fenced_block(text, finding.span[0])
-        ):
-            classified.append(replace(finding, severity="low", context="quoted_example"))
-        else:
-            classified.append(finding)
-    return classified
+    return [replace(finding, context=finding.context) for finding in findings]
 
 
 def scan_contextual(text: str) -> list[Finding]:
-    """Scan *text* and classify each finding as instruction or quoted example."""
+    """Scan *text*; every finding is redacted regardless of framing."""
     return classify_findings(text, scan(text))
 
 
@@ -523,10 +534,14 @@ __all__ = [
     "SYSTEM_HARDENING",
     "Finding",
     "FindingContext",
+    "REDACTION_TEMPLATE",
     "classify_findings",
     "injection_score",
+    "is_redaction_marker",
     "is_suspicious",
+    "redact_findings",
     "sanitize_document_text",
+    "strip_redaction_markers",
     "scan",
     "scan_contextual",
     "wrap_untrusted",

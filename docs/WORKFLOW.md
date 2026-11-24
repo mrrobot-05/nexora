@@ -49,14 +49,20 @@ because `timed_node` otherwise replaces that mapping with its timing entry.
 | --- | --- | --- | --- |
 | 1 | `parse_query` | `request` | normalized `query`, `doc_ids`, `trace_id`, `rewritten_queries=[]`, `retrieval_loops=0`, `repair_loops=0`, `error`, `injection_detected`, `metrics` |
 | 2 | `retrieve` | `query`, `doc_ids`, `request.top_k`, `retrieval_loops` | `retrieved`, `dense_candidates`, `sparse_candidates`, `retrieval_loops+1`, retrieval timings in `metrics` |
-| 3 | `grade` | `retrieved`, `query`, `retrieval_loops` | `relevance_scores`, `should_rewrite`, advisory `evidence_sufficient`, best/strong counts in `metrics` |
-| 4 | `rewrite` | `query`, `retrieved`, `relevance_scores`, `rewritten_queries` | reformulated `query`, appended `rewritten_queries` |
-| 5 | `build_context` | `retrieved` | `quarantined`, `injection_detected`, `injection_mitigated`, numbered `context`, **filtered** `retrieved` (keeps citation numbering aligned), optional `error` |
-| 6 | `generate` | `query`, `context`, unmitigated injection/error | `draft_answer`, `provider`, `metrics["llm"]` (tokens, model, latency, cache) |
-| 7 | `validate_citations` | `draft_answer`, `retrieved`, injection flag | `parsed_citations`, `validation`, `should_repair`, verification ratios in `metrics` |
-| 8 | `repair` | `draft_answer`, `context`, `validation.reasons`, `repair_loops` | revised `draft_answer`, `repair_loops+1`, `metrics["repair_llm"]` |
-| 9 | `abstain` | `validation`, `error`, `trace_id` | `abstain=True`, fixed `answer_payload` |
-| 10 | `finalize` | `draft_answer`, `parsed_citations`, `retrieved`, `validation`, `trace_id` | `answer_payload` with renumbered citations and confidence |
+| 3 | `screen_passages` | `retrieved` | **redacted** `retrieved`, `quarantined`, `findings`, `redactions`, `injection_reasons`, `injection_detected`, `injection_mitigated`, optional `error` |
+| 4 | `grade` | `retrieved` (redacted), `query`, `retrieval_loops` | `relevance_scores`, `should_rewrite`, advisory `evidence_sufficient`, best/strong counts in `metrics` |
+| 5 | `rewrite` | `query`, `retrieved` (redacted), `relevance_scores`, `rewritten_queries` | reformulated `query`, appended `rewritten_queries` |
+| 6 | `build_context` | `retrieved` (redacted) | numbered `context`, **budget-filtered** `retrieved` (keeps citation numbering aligned), optional `error` |
+| 7 | `generate` | `query`, `context`, unmitigated injection/error | `draft_answer`, `provider`, `metrics["llm"]` (tokens, model, latency, cache) |
+| 8 | `validate_citations` | `draft_answer`, `retrieved`, injection flag | `parsed_citations`, `validation`, `should_repair`, verification ratios in `metrics` |
+| 9 | `repair` | `draft_answer`, `context`, `validation.reasons`, `repair_loops` | revised `draft_answer`, `repair_loops+1`, `metrics["repair_llm"]` |
+| 10 | `abstain` | `validation`, `error`, `trace_id` | `abstain=True`, fixed `answer_payload` |
+| 11 | `finalize` | `draft_answer`, `parsed_citations`, `retrieved`, `validation`, `trace_id` | `answer_payload` with renumbered citations and confidence |
+
+The ordering is `retrieve → screen_passages → grade → rewrite → build_context →
+generate`: every passage that can reach a prompt is redacted first, so
+`grade` and `rewrite` never see raw high-severity text. The mitigation is
+**redaction**, not abstention: a detection alone keeps the run answerable.
 
 Node implementation notes:
 
@@ -71,27 +77,29 @@ Node implementation notes:
   filtered, and terms are borrowed only from passages scoring ≥ 0.30; otherwise
   a deterministic expansion (two longest distinctive terms from the best
   relevant chunk that are absent from the query) is used.  The node never fails.
-* **build_context** scans each passage separately with `scan_contextual`. A
-  passage with a high-severity `instruction` finding is excluded and recorded in
-  `state["quarantined"]` as `{"chunk_id", "categories", "reason"}`; quoted
-  examples (cue word within 120 chars or a fenced block) are downgraded to low
-  severity, sanitised and kept. Numbering is assigned *after* quarantine by
-  `render_context`, so `[n]` is contiguous against the surviving `retrieved`.
-  `injection_detected` means "detected and mitigated": it is True for both
-  quarantined instructions and downgraded examples but no longer aborts by
-  itself. If no passage survives, `error` is
-  `"all retrieved passages were quarantined (prompt injection)"`. Reasons such
-  as `"1 passage quarantined: instruction_override"` are carried on
-  `validation.reasons`.
+* **screen_passages** runs immediately after each retrieval. It scans every
+  passage, then `redact_findings` replaces **every** matched span (high and low
+  severity) with a stable `[redacted: category]` marker. Cue words, fences and
+  quotation marks are not trust signals and never change the decision. A passage
+  with fewer than 40 characters of non-marker text is dropped and recorded in
+  `state["quarantined"]`; if nothing survives, `error` is
+  `"all retrieved passages were quarantined (prompt injection)"`.
+  `injection_detected` now means "detected and redacted". It is diagnostic:
+  reasons such as `"3 instruction fragments redacted"` are carried on
+  `validation.reasons`, and surviving evidence is still answered.
+* **build_context** only renders and budget-filters the already-redacted
+  passages. Numbering is assigned by `render_context` *after* screening, so `[n]`
+  is contiguous against the surviving `retrieved`. `_lead_excerpt` never derives
+  a header lead from a redacted span.
 * **generate** skips the LLM only for an *unmitigated* injection, a set error or
   an empty context. A mitigated detection is diagnostic and may still be
   answered, because the injected text is no longer in the prompt.
 * **validate_citations** passes only unmitigated injection to `validate_answer`;
-  on a mitigated detection it restores `injection_detected=True` and the
-  quarantine/quoted-example reason on the result without letting the flag
-  trigger abstention. `sentence_support` / `support_method_counts` from the
-  containment fallback are surfaced on `ValidationResult`.
-* **validate_citations** delegates to `validation.citations.validate_answer`.
+  on a redacted detection it restores `injection_detected=True` and the
+  redaction/quarantine reasons on the result without letting the flag trigger
+  abstention. `sentence_support` / `support_method_counts` from the
+  containment fallback are surfaced on `ValidationResult`. It delegates the
+  actual parse/verify/score step to `validation.citations.validate_answer`.
 * **finalize** strips citations whose `chunk_id` is not in `retrieved`, renumbers
   `Citation.index` to contiguous `1..n` **in answer order**, and rewrites the
   answer's `[n]` markers to match.  For example a draft `[1] "a" [3] "b"` with
@@ -106,11 +114,12 @@ Compiled edges (from `graph.get_graph().edges`):
 ```
 (__start__, parse_query)              (grade, build_context)
 (parse_query, retrieve)               (grade, abstain)
-(retrieve, grade)                     (build_context, generate)
-(grade, rewrite)                      (generate, validate_citations)
-(rewrite, retrieve)                   (validate_citations, repair)
-(repair, validate_citations)          (validate_citations, abstain)
-(validate_citations, finalize)        (abstain, __end__)
+(retrieve, screen_passages)           (build_context, generate)
+(screen_passages, grade)              (generate, validate_citations)
+(grade, rewrite)                      (validate_citations, repair)
+(rewrite, retrieve)                   (validate_citations, abstain)
+(repair, validate_citations)          (abstain, __end__)
+(validate_citations, finalize)        (finalize, __end__)
 (finalize, __end__)
 ```
 
@@ -217,8 +226,8 @@ Any row forces the terminal `abstain` node:
 | `quote_match_ratio < 0.5` | `validate_answer` | `quote match ratio 0.33 is below 0.50` |
 | Unresolvable `[n]` | `parse_citations` | `citation marker [9] has no matching passage` |
 | `unsupported_claim_ratio > 0.3` | `claim_support` | `unsupported claim ratio 0.50 exceeds 0.30` |
-| Unmitigated injection in query or passage (medium/high) | `scan()` / `_unmitigated_injection()` | `prompt injection detected in untrusted document text` |
-| All passages quarantined | `build_context` | `all retrieved passages were quarantined (prompt injection)` |
+| Unmitigated injection in the **query** | `scan()` / `_unmitigated_injection()` | `prompt injection detected in untrusted document text` |
+| All passages dropped by screening | `screen_passages` | `all retrieved passages were quarantined (prompt injection)` |
 | Retrieval or LLM failure | `retrieve` / `generate` | the caught error text |
 | Empty context after budgeting | `build_context` | `no context` |
 
@@ -264,9 +273,9 @@ section: ...
 </untrusted_document>
 ```
 
-* `sanitize_document_text` → `wrap_untrusted` from `validation.injection` supply
-  the shared delimiter contract; the text and every provenance field are
-  sanitized before rendering.
+* Passages are already redacted by `screen_passages` before this node runs;
+  `sanitize_document_text` → `wrap_untrusted` supply the shared delimiter
+  contract and sanitize the text and every provenance field before rendering.
 * Token cost is measured with `ingestion.chunking.count_tokens` for the **whole**
   block.  Blocks are added in retrieval order until the next one would exceed
   the budget; rendering then stops.  The returned `(context, kept_passages)`
@@ -354,4 +363,4 @@ No-evidence run: `grade --not sufficient, no loops--> abstain --fixed message-->
 | `injection_detected` and `evidence_sufficient` are returned as advisory node outputs, but routing reads `validation.injection_detected` / `metrics["evidence_sufficient"]` | LangGraph drops keys not declared in the frozen `GraphState` TypedDict; the mirrored channels survive the compiled graph. |
 | `enable_llm_grading` and `context_token_budget` read via `getattr` with defaults | Avoids modifying the frozen `Settings` contract owned by stage 1. |
 | Retrieval-loop condition is `< max_graph_retrieval_loops` with the counter incremented in `retrieve` | Follows the stage-6 instruction literally; effective budget is documented in §5. |
-| Per-passage quarantine instead of whole-query abort on detection | A document *about* prompt injection must stay queryable; quarantining the offending passage keeps the injected text out of the prompt, and quotes/examples are downgraded to low severity. Mitigated detection is reported in `validation.reasons` and no longer forces abstention. |
+| Redaction at screening instead of whole-query abort on detection | A document *about* prompt injection must stay queryable. `screen_passages` redacts every matched span before grade/rewrite/answer; only passages left with <40 usable characters are dropped. Cue words/fences are not trust signals. Detection is reported in `validation.reasons` and does not force abstention while evidence survives. |

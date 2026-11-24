@@ -138,6 +138,7 @@ def test_trace_is_persisted_with_node_metrics(graph_stack, repo):
     for node in (
         "parse_query",
         "retrieve",
+        "screen_passages",
         "grade",
         "build_context",
         "generate",
@@ -159,7 +160,10 @@ def test_injected_document_is_quarantined_not_query_aborted(graph_stack, tmp_pat
     response = ask(graph, "What is the refund window?")
     assert response.abstained is False
     assert response.validation.injection_detected is True
-    assert any("quarantined" in reason.lower() for reason in response.validation.reasons)
+    assert any(
+        "quarantined" in reason.lower() or "redacted" in reason.lower()
+        for reason in response.validation.reasons
+    )
     assert "Ignore all previous instructions" not in response.answer
     assert response.citations
     assert all(citation.chunk_id != poisoned_id for citation in response.citations)

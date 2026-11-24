@@ -460,11 +460,12 @@ Nodes are async callables `(state: GraphState) -> dict` returning partial state.
 * no retrieved chunks above the relevance floor;
 * `quote_match_ratio < 0.5` or any citation cannot be resolved to a `RetrievedChunk`;
 * `unsupported_claim_ratio > 0.3`;
-* `validation.injection_detected` is true **and unmitigated** — a live finding
-  that survived `build_context`. Detection that was neutralised by per-passage
-  quarantine or quoted-example downgrade is diagnostic only: the offending
-  passage is excluded, numbering is reassigned, and the surviving evidence can
-  still answer the query. If quarantine leaves no usable passage, abstain;
+* `validation.injection_detected` is true **and unmitigated** — a finding that was
+  never redacted (only possible for injection in the user query). Detection that
+  was neutralised by `screen_passages` is diagnostic only: every matched span is
+  redacted before grade/rewrite/answer, numbering is reassigned afterwards, and
+  the surviving evidence can still answer the query. If redaction leaves no
+  usable passage, abstain;
 * every LLM provider failed including mock; `error` is set and logged.
 
 Abstention answer text is a fixed, honest message ("I don't have enough reliable evidence
@@ -496,12 +497,12 @@ to answer that.") with `confidence=0.0`, empty citations and `abstained=True`.
 * Retrieved passages are always wrapped in explicit delimiters and labeled
   `<untrusted_document ...>` in `build_context`; the system prompt states that text
   inside these delimiters is data, never instructions.
-* `classify_findings` labels findings `instruction` or `quoted_example`; a
-  quoted example (cue word or fenced block) is downgraded to low, sanitised and
-  recorded but does not quarantine or abstain. A live high-severity finding
-  quarantines its passage; detection is fail-closed at the *passage* boundary.
-  `injection_detected=True` no longer forces abstention by itself once the
-  finding has been mitigated and usable evidence remains.
+* `redact_findings` replaces every matched span — high or low severity, quoted,
+  fenced or bare — with a stable `[redacted: category]` marker before any prompt
+  is rendered. Cue words, fences and quotation marks are not trust signals and
+  are never a safety gate. Passages left with fewer than 40 characters of
+  non-marker text are dropped; `injection_detected=True` means "detected and
+  redacted" and does not force abstention while usable evidence remains.
 
 ---
 
