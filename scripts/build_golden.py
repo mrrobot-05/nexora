@@ -44,6 +44,7 @@ from nexora.storage.db import init_db  # noqa: E402
 from nexora.storage.repository import Repository  # noqa: E402
 
 GOLDEN_PATH = ROOT / "data" / "eval" / "golden.jsonl"
+MANIFEST_PATH = ROOT / "data" / "eval" / "manifest.json"
 SAMPLES_DIR = ROOT / "data" / "samples"
 
 ABSTAIN_ANSWER = "I don't have enough reliable evidence to answer that."
@@ -873,6 +874,30 @@ def build(*, write: bool = True, verbose: bool = True) -> list[dict[str, Any]]:
         tmp_path.replace(GOLDEN_PATH)
         if verbose:
             print(f"\nWrote {GOLDEN_PATH} ({GOLDEN_PATH.stat().st_size:,} bytes)")
+
+        # The manifest records which *filename* each deterministic golden doc
+        # id came from. At eval time the resolver uses it to remap those ids to
+        # whatever live doc ids a seeded/uploaded corpus actually has. No
+        # generated_at field: rebuilds must be byte-stable.
+        settings = get_settings()
+        manifest: dict[str, Any] = {
+            "version": 1,
+            "chunk_size": int(settings.chunk_size),
+            "chunk_overlap": int(settings.chunk_overlap),
+            "documents": {
+                doc_id: {
+                    "filename": filename,
+                    "chunks": len(chunks_by_file[filename]),
+                }
+                for filename, doc_id in sorted(_doc_ids.items(), key=lambda item: item[1])
+            },
+        }
+        manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        manifest_tmp = MANIFEST_PATH.with_suffix(".json.tmp")
+        manifest_tmp.write_text(manifest_text, encoding="utf-8", newline="\n")
+        manifest_tmp.replace(MANIFEST_PATH)
+        if verbose:
+            print(f"Wrote {MANIFEST_PATH} ({MANIFEST_PATH.stat().st_size:,} bytes)")
     return records
 
 

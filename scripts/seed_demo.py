@@ -151,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
         f"\nSummary: {ingested} ingested, {skipped} deduped, "
         f"{len(failures)} failed; {pages} pages, {chunks} chunks."
     )
+    print(
+        "Note: 'make eval' resolves golden chunk ids to these live documents by "
+        "filename via data/eval/manifest.json; random doc ids are expected here."
+    )
     for message in failures:
         print(f"  FAILED {message}", file=sys.stderr)
     return 1 if failures else 0

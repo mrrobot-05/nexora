@@ -27,15 +27,58 @@ case is validated by `GoldenCase`: `id`, `query`, `relevant_chunk_ids`,
 `DatasetStats.from_cases()` produces those counts; `filter_cases()` selects by
 tag (OR semantics), difficulty, id and a final limit while preserving file order.
 
+### Golden id resolution: manifest and live corpus
+
+`build_golden.py` derives chunk ids with deterministic doc ids such as
+`doc_sample_bf5135cb74ac8f7f::c0000`. Real demos, uploads and API/UI ingests
+assign random doc ids, so the builder now also writes
+`data/eval/manifest.json`:
+
+```json
+{"version": 1, "chunk_size": 800, "chunk_overlap": 120,
+ "documents": {"doc_sample_<hash>": {"filename": "employee-handbook.pdf", "chunks": 8}}}
+```
+
+There is deliberately no `generated_at` field: rebuilds are byte-stable. The
+committed golden JSONL is byte-identical when regenerated with an unchanged
+chunker.
+
+`nexora.evaluation.resolution.ChunkIdResolver` rewrites each golden id as
+follows:
+
+1. Split `<golden_doc_id>::cNNNN` and look up `filename` in the manifest.
+2. Find live documents with that filename via `repo.list_documents()`; prefer
+   `status == "ready"`, and when several match choose the one with the most
+   chunks and record a warning.
+3. Rewrite to `<live_doc_id>::cNNNN` (the chunk index is unchanged). When the
+   repository exposes `get_chunks_by_ids()`, the mapped id is additionally
+   checked for existence.
+
+A missing manifest falls back to identity mapping for legacy, self-seeded
+corpora and sets `manifest_available=False`; existence checking still applies,
+so a mismatched corpus is detected there too. `resolve_ratio(cases)` reports
+case-level coverage (all ids of a case resolve or the case does not count).
+
+**`None` vs `0.0` for unresolved ids.** If *any* relevant chunk id of a case
+cannot be resolved, that case's `recall@k`, `mrr`, `ndcg@k` and
+`citation_precision` are `None` — excluded from the aggregate mean, with a
+lower `n_<metric>` — never `0.0`. A warning names the case and the ids. If
+*every* case is unresolved, the report gains a warning starting
+`RETRIEVAL IDS UNRESOLVED` that explains the doc-id mismatch and points at
+`scripts/build_golden.py`; the CLI prints a loud banner and exits non-zero.
+`--allow-unresolved` deliberately downgrades that wholesale failure to a
+warning.
+
 ---
 
 ## 2. Metrics and their formulas
 
 All functions in `nexora.evaluation.metrics` are pure and deterministic. They
 take plain lists/dicts/models, never touch I/O, and return floats in `[0, 1]`.
-**An empty ground truth or an unavailable trace yields `None`, not `0.0`.**
-`aggregate()` skips `None` values and emits an `n_<metric>` count for every
-metric, so a reviewer can see how many cases actually contributed.
+**An empty ground truth, an unavailable trace or an unresolved golden chunk id
+yields `None`, not `0.0`.** `aggregate()` skips `None` values and emits an
+`n_<metric>` count for every metric, so a reviewer can see how many cases
+actually contributed.
 
 Let `i` be a zero-based rank (`r = i + 1`):
 
@@ -97,22 +140,43 @@ Useful variants:
 
 # Gate a build on a measured metric (unavailable metrics cannot pass a >0 gate)
 .\.venv\Scripts\python.exe scripts/run_eval.py --fail-metric faithfulness --fail-under 0.7
+
+# Evaluate the corpus seeded by make demo / seed_demo.py (sets NEXORA_DATA_DIR)
+.\.venv\Scripts\python.exe scripts/run_eval.py --provider mock --limit 48 --data-dir data
+
+# Only for a deliberate diagnostic run with unresolvable golden ids
+.\.venv\Scripts\python.exe scripts/run_eval.py --provider mock --allow-unresolved
 ```
 
-`--dataset`, `--limit`, `--tag`, `--difficulty`, `--name`, `--json`, `--quiet`,
-`--concurrency`, `--provider`, `--seed-demo`, `--fail-under`, `--fail-metric`
-are all documented by `--help`. The CLI builds settings, the SQLite repository,
-the index stack and the graph itself. An empty repository is seeded from
-`data/samples/` using `build_golden.ingest_corpus()`, which preserves the
-deterministic golden doc/chunk ids; `scripts/seed_demo.py` is a stage-9 stub, so
-the ingestion is done inline here. Unless `NEXORA_EMBEDDING_BACKEND` is already
-set, the CLI forces `hash` embeddings: the golden set was derived that way and
-the run then needs neither model downloads nor a network connection.
+`--dataset`, `--data-dir`, `--limit`, `--tag`, `--difficulty`, `--name`,
+`--json`, `--quiet`, `--concurrency`, `--provider`, `--seed-demo`,
+`--fail-under`, `--fail-metric` and `--allow-unresolved` are all documented by
+`--help`. `--data-dir` resolves relative paths from the repository root and
+restores the previous `NEXORA_DATA_DIR` afterwards, matching
+`run_ablation.py`/`seed_demo.py` parity. The CLI builds settings, the SQLite
+repository, the index stack and the graph itself. An empty repository is seeded
+from `data/samples/` using `build_golden.ingest_corpus()`. A repository seeded
+by `seed_demo.py` (random doc ids) works just as well: golden ids are resolved
+to the live corpus by filename via the manifest. Unless
+`NEXORA_EMBEDDING_BACKEND` is already set, the CLI forces `hash` embeddings:
+the golden set was derived that way and the run then needs neither model
+downloads nor a network connection.
 
-Output shape: progress lines, an ASCII metrics table (`value` / `n` columns),
-a per-difficulty slice table, the five worst cases with their failure reason,
-and the report path. Every run also writes `reports/eval_<timestamp>.json` and
-one `eval_runs` SQLite row via `repo.save_eval_run()`. `reports/` is gitignored.
+Output shape: progress lines, then the resolution block printed **before** the
+metrics table (`manifest: yes · cases resolved 48/48 · unresolved ids: 0`) with
+one `WARNING` line per diagnostic, an ASCII metrics table (`value` / `n`
+columns), a per-difficulty slice table, the five worst cases with their failure
+reason, and the report path. In `--json` / `--quiet` modes the block goes to
+stderr so stdout stays machine-readable. Every run also writes
+`reports/eval_<timestamp>.json` and one `eval_runs` SQLite row via
+`repo.save_eval_run()`. `reports/` is gitignored. The JSON report and the
+`EvalReport` object now carry two extra fields:
+
+* `warnings: list[str]` — resolution and ambiguity diagnostics;
+* `retrieval_resolution: dict` with `manifest_available`, `cases_resolved`,
+  `cases_total` and `unresolved_chunk_ids`.
+
+The per-item rows also carry `retrieval_ids_resolved`.
 
 `concurrency=1` is the default: free-tier providers have tight per-minute
 quotas and sequential execution keeps ordering and latency comparisons stable.
@@ -140,7 +204,10 @@ embedder, mock provider, 48/48 cases, 0 case errors. Run id
 
 Counts: 31 answered, 17 abstained, 0 errors. The previous baseline had the
 three retrieval metrics unavailable; the trace now persists the ranking, so
-they are populated. See `docs/RESULTS.md` for the full measurement study,
+they are populated. The same three retrieval numbers are reproduced when the
+corpus is seeded with `scripts/seed_demo.py` (random doc ids) and evaluated with
+`--data-dir`: the resolver reports `manifest: yes · cases resolved 48/48 ·
+unresolved ids: 0`. See `docs/RESULTS.md` for the full measurement study,
 including the model-free dense/sparse/hybrid ablation.
 
 | Difficulty | Cases | pass | abstained | mean similarity | abstention accuracy |

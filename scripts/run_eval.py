@@ -7,9 +7,11 @@ Examples (PowerShell, from the repository root)::
 
 The CLI builds settings, SQLite repository, index stack and graph itself.  If
 the repository is empty, the five bundled sample documents are ingested through
-``build_golden.ingest_corpus`` so the chunk ids match ``data/eval/golden.jsonl``.
-``scripts/seed_demo.py`` is a stage-9 stub, so ingestion is done inline here;
-the deterministic doc ids come from the real ingestion pipeline.
+``build_golden.ingest_corpus``. Golden chunk ids are resolved to the *live* doc
+ids using ``data/eval/manifest.json`` (filename -> golden doc id), so a corpus
+seeded by ``seed_demo.py`` or uploaded through the UI/API scores identically.
+Use ``--data-dir DIR`` to evaluate a specific corpus and ``--allow-unresolved``
+only if you deliberately accept excluded retrieval metrics.
 """
 
 from __future__ import annotations
@@ -40,6 +42,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Evaluate Nexora against the golden JSONL dataset (offline mock by default).",
     )
     parser.add_argument("--dataset", default=str(DEFAULT_DATASET), help="golden JSONL path")
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="set NEXORA_DATA_DIR for this run (relative paths resolve from the repo root)",
+    )
     parser.add_argument("--limit", type=int, default=None, help="evaluate at most N cases")
     parser.add_argument(
         "--tag", action="append", default=None, help="tag filter (repeatable, OR semantics)"
@@ -74,6 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="non-zero exit when the chosen metric is below this threshold (default 0.0)",
     )
     parser.add_argument("--fail-metric", default="recall@k", help="metric checked by --fail-under")
+    parser.add_argument(
+        "--allow-unresolved",
+        action="store_true",
+        help="downgrade a wholesale golden-id resolution failure to a warning",
+    )
     return parser
 
 
@@ -125,6 +137,21 @@ def _format_value(value: Any) -> str:
 def _optional_mean(values: list[float]) -> float | None:
     usable = [float(value) for value in values if value is not None]
     return sum(usable) / len(usable) if usable else None
+
+
+def _print_resolution(report: Any, *, file: Any = None) -> None:
+    """Print golden-id coverage before the metrics table, with every warning."""
+    out = sys.stdout if file is None else file
+    info = dict(getattr(report, "retrieval_resolution", None) or {})
+    print("\nGolden id resolution", file=out)
+    print(
+        f"  manifest: {'yes' if info.get('manifest_available') else 'no'} · "
+        f"cases resolved {info.get('cases_resolved', 0)}/{info.get('cases_total', 0)} · "
+        f"unresolved ids: {info.get('unresolved_chunk_ids', 0)}",
+        file=out,
+    )
+    for warning in getattr(report, "warnings", None) or []:
+        print(f"  WARNING {warning}", file=out)
 
 
 def _print_human(report: Any, report_path: Path, dataset_path: str, fail_metric: str) -> None:
@@ -203,6 +230,12 @@ def _print_human(report: Any, report_path: Path, dataset_path: str, fail_metric:
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point; returns the process exit code."""
     args = build_parser().parse_args(argv)
+    previous_data_dir = os.environ.get("NEXORA_DATA_DIR")
+    if args.data_dir is not None:
+        target = Path(args.data_dir).expanduser()
+        if not target.is_absolute():
+            target = ROOT / target
+        os.environ["NEXORA_DATA_DIR"] = str(target)
     try:
         from nexora.evaluation.dataset import filter_cases, load_dataset
         from nexora.evaluation.runner import EvaluationRunner
@@ -230,10 +263,36 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         report_path = runner.last_report_path or Path("reports")
+        resolution = dict(getattr(report, "retrieval_resolution", None) or {})
+        wholesale_failure = (
+            bool(resolution.get("cases_total")) and resolution.get("cases_resolved") == 0
+        )
+
+        # Id resolution is printed BEFORE the metrics table so a zero cannot be
+        # mistaken for a measured result. In machine/quiet modes stdout stays
+        # clean and the same diagnostics go to stderr.
+        resolution_stream = sys.stderr if (args.json or args.quiet) else sys.stdout
+        if wholesale_failure and not args.allow_unresolved:
+            banner = (
+                "!" * 78
+                + "\n!! RETRIEVAL IDS UNRESOLVED: golden doc ids do not match this corpus."
+                + "\n!! Retrieval metrics are excluded, not zero. Regenerate the golden"
+                + "\n!! set and manifest with scripts/build_golden.py, or pass"
+                + "\n!! --allow-unresolved to downgrade this failure to a warning."
+                + "\n"
+                + "!" * 78
+            )
+            print(banner, file=resolution_stream)
+        _print_resolution(report, file=resolution_stream)
 
         value = report.metrics.get(args.fail_metric)
         failure_reason: str | None = None
-        if value is None:
+        if wholesale_failure and not args.allow_unresolved:
+            failure_reason = (
+                "RETRIEVAL IDS UNRESOLVED: golden doc ids could not be mapped to "
+                "the live corpus (run scripts/build_golden.py, or pass --allow-unresolved)"
+            )
+        elif value is None:
             if args.fail_under > 0:
                 failure_reason = (
                     f"{args.fail_metric} is unavailable (no contributing cases); "
@@ -258,6 +317,9 @@ def main(argv: list[str] | None = None) -> int:
                 "fail_under": args.fail_under,
                 "passed": passed,
                 "failure_reason": failure_reason,
+                "warnings": list(getattr(report, "warnings", None) or []),
+                "retrieval_resolution": resolution,
+                "allow_unresolved": args.allow_unresolved,
             }
             print(json.dumps(summary, ensure_ascii=False, indent=2))
         elif not args.quiet:
@@ -270,6 +332,11 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - CLI must fail loudly, not traceback
         print(f"run_eval: FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
+    finally:
+        if previous_data_dir is None:
+            os.environ.pop("NEXORA_DATA_DIR", None)
+        elif args.data_dir is not None:
+            os.environ["NEXORA_DATA_DIR"] = previous_data_dir
 
 
 if __name__ == "__main__":

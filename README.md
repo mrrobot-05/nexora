@@ -186,6 +186,14 @@ make dev      # FastAPI on http://127.0.0.1:8000 (docs at /docs)
 make ui       # Streamlit on http://127.0.0.1:8501 (second terminal)
 ```
 
+`make demo` followed by `make eval` works even though seeding gives each document a random id: the evaluation runner resolves golden chunk ids to the live corpus **by filename** using `data/eval/manifest.json`. The expected line at the top of the report is:
+
+```
+  manifest: yes · cases resolved 48/48 · unresolved ids: 0
+```
+
+If that mapping fails, retrieval metrics are excluded (never silently scored `0.0000`) and the CLI exits non-zero with a `RETRIEVAL IDS UNRESOLVED` banner; regenerate the golden set with `make golden`.
+
 The API uses port 8000 and the UI port 8501 in both these targets and
 `docker-compose.yml`. If you open the UI at `http://127.0.0.1:8501`, copy
 `.env.example` to `.env` before starting the API: it allows both `localhost`
@@ -311,7 +319,7 @@ $env:PYTHONPATH='src'
 .\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend sentence_transformers
 ```
 
-The 48-case golden set (`data/eval/golden.jsonl`, one JSON object per line) covers 12 easy, 14 medium and 22 hard cases: single-fact lookups, paraphrases, 6 multi-document/multi-hop cases, 5 numeric/date precision cases, 4 distractor-sensitive Standard-vs-Enterprise cases, 4 expected abstentions and 3 injection-document cases. It is derived from five fictional documents through the real ingestion pipeline, so chunk IDs are real, not invented. See [docs/CORPUS.md](docs/CORPUS.md).
+The 48-case golden set (`data/eval/golden.jsonl`, one JSON object per line) covers 12 easy, 14 medium and 22 hard cases: single-fact lookups, paraphrases, 6 multi-document/multi-hop cases, 5 numeric/date precision cases, 4 distractor-sensitive Standard-vs-Enterprise cases, 4 expected abstentions and 3 injection-document cases. It is derived from five fictional documents through the real ingestion pipeline, so chunk indices are real, not invented; the doc-id prefix is resolved to whichever live document has the same filename at evaluation time. See [docs/CORPUS.md](docs/CORPUS.md).
 
 Metric definitions, one line each:
 
@@ -324,9 +332,9 @@ Metric definitions, one line each:
 - **answer_similarity** — `0.75 * unigram-F1 + 0.25 * bigram-F1` of content tokens: a **lexical proxy, not semantic truth**.
 - **answer_contains_expected** — normalized substring or content-token multiset containment; a stricter lexical signal.
 
-An empty ground truth or missing trace yields `None`, and every aggregate carries an `n_<metric>` count so unavailable metrics are visible rather than scored zero. The CLI writes `reports/eval_<timestamp>.json` plus one `eval_runs` SQLite row, prints an ASCII metrics table, a per-difficulty slice, the five worst cases and the report path. Useful flags include `--tag`, `--difficulty`, `--limit`, `--concurrency` (1, 2 or 4), `--json`, `--quiet` and `--fail-metric NAME --fail-under VALUE` for gating a build on a measured metric. Concurrency defaults to 1 so free-tier quotas and latency comparisons stay stable. Unless `NEXORA_EMBEDDING_BACKEND` is already set, `run_eval.py` forces the hash backend: the golden set was derived with it, so a full run needs neither a model download nor a network connection.
+An empty ground truth, a missing trace or an unresolved golden chunk id yields `None`, and every aggregate carries an `n_<metric>` count so unavailable metrics are visible rather than scored zero. The CLI writes `reports/eval_<timestamp>.json` plus one `eval_runs` SQLite row, prints an ASCII metrics table, a per-difficulty slice, the five worst cases and the report path. Useful flags include `--data-dir DIR` (evaluate a specific corpus), `--tag`, `--difficulty`, `--limit`, `--concurrency` (1, 2 or 4), `--json`, `--quiet`, `--allow-unresolved` (only when you deliberately accept excluded retrieval metrics) and `--fail-metric NAME --fail-under VALUE` for gating a build on a measured metric. Concurrency defaults to 1 so free-tier quotas and latency comparisons stay stable. Unless `NEXORA_EMBEDDING_BACKEND` is already set, `run_eval.py` forces the hash backend: the golden set was derived with it, so a full run needs neither a model download nor a network connection.
 
-A case passes the per-case verdict when abstention matches the label and, for answerable cases, `answer_similarity >= 0.50`, `faithfulness >= 0.50` and full required-citation coverage; retrieval metrics never affect the verdict when unavailable. To add a case, add a verbatim `FACTS` anchor in `scripts/generate_samples.py`, add a case dictionary to `CASES` in `scripts/build_golden.py`, re-run `make golden`, then `pytest tests/test_golden_dataset.py -q`. The builder fails loudly if an anchor matches zero chunks or a golden answer contains a known distractor. Chunk IDs must be re-derived after any chunker change. Full formulas, CLI flags and interpretation limits are in [docs/EVALUATION.md](docs/EVALUATION.md).
+A case passes the per-case verdict when abstention matches the label and, for answerable cases, `answer_similarity >= 0.50`, `faithfulness >= 0.50` and full required-citation coverage; retrieval metrics never affect the verdict when unavailable. To add a case, add a verbatim `FACTS` anchor in `scripts/generate_samples.py`, add a case dictionary to `CASES` in `scripts/build_golden.py`, re-run `make golden`, then `pytest tests/test_golden_dataset.py -q`. The builder fails loudly if an anchor matches zero chunks or a golden answer contains a known distractor. Chunk indices are re-derived after any chunker change; doc ids need not match, because `data/eval/manifest.json` lets the resolver remap them to the live corpus by filename. Full formulas, CLI flags and interpretation limits are in [docs/EVALUATION.md](docs/EVALUATION.md).
 
 ## Security model
 

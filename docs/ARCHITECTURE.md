@@ -541,7 +541,10 @@ per-case diagnostics and the settings snapshot (redacted).
 ## 10. Configuration — environment variables
 
 All variables use the `NEXORA_` prefix (from `SettingsConfigDict(env_prefix="NEXORA_")`).
-Defaults mean the app runs with **zero** env vars.
+Defaults mean the app runs with **zero** env vars. The three list-valued variables
+(`NEXORA_CORS_ORIGINS`, `NEXORA_ALLOWED_EXTENSIONS`, `NEXORA_LLM_FALLBACK`) accept
+**both** comma-separated values (`a,b`) and JSON arrays (`["a","b"]`); whitespace
+is trimmed and empty entries are dropped.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

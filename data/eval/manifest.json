@@ -1,0 +1,27 @@
+{
+  "chunk_overlap": 120,
+  "chunk_size": 800,
+  "documents": {
+    "doc_sample_181613451be09b86": {
+      "chunks": 8,
+      "filename": "security-runbook.md"
+    },
+    "doc_sample_192747f50b3fd6c6": {
+      "chunks": 6,
+      "filename": "api-reference.html"
+    },
+    "doc_sample_be8db18b3920d340": {
+      "chunks": 8,
+      "filename": "employee-handbook.pdf"
+    },
+    "doc_sample_bf5135cb74ac8f7f": {
+      "chunks": 1,
+      "filename": "pricing-faq.txt"
+    },
+    "doc_sample_d790c6bcffc2c816": {
+      "chunks": 7,
+      "filename": "nexora-product-spec.docx"
+    }
+  },
+  "version": 1
+}

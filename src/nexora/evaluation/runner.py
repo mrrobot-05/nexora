@@ -33,6 +33,7 @@ from nexora.models import QueryRequest
 
 from . import metrics
 from .dataset import GoldenCase, filter_cases, load_dataset
+from .resolution import DEFAULT_MANIFEST_PATH, ChunkIdResolver, load_manifest
 
 logger = get_logger(__name__)
 
@@ -69,6 +70,8 @@ class EvalReport(BaseModel):
     metrics: dict[str, Any]
     per_item: list[dict[str, Any]] = Field(default_factory=list)
     config: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    retrieval_resolution: dict[str, Any] = Field(default_factory=dict)
 
 
 def _extract_chunk_ids(value: Any, depth: int = 0) -> list[str] | None:
@@ -160,6 +163,10 @@ class EvaluationRunner:
         the current working directory.  Tests can point this at a temp dir.
     concurrency:
         ``1`` (default, sequential), ``2`` or ``4``.  Can be overridden per run.
+    manifest_path:
+        Golden manifest used to remap golden doc ids to live doc ids. Defaults
+        to ``manifest.json`` next to *dataset_path*, or the committed one when
+        golden-looking ids are passed directly to :meth:`run`.
     """
 
     def __init__(
@@ -171,6 +178,7 @@ class EvaluationRunner:
         dataset_path: str | Path | None = None,
         reports_dir: str | Path | None = None,
         concurrency: int = 1,
+        manifest_path: str | Path | None = None,
     ) -> None:
         if concurrency not in SUPPORTED_CONCURRENCY:
             raise EvaluationError(
@@ -183,6 +191,7 @@ class EvaluationRunner:
         self.dataset_path = Path(dataset_path) if dataset_path is not None else None
         self.reports_dir = Path(reports_dir) if reports_dir is not None else Path("reports")
         self.concurrency = concurrency
+        self.manifest_path = Path(manifest_path) if manifest_path is not None else None
         self.last_report_path: Path | None = None
         self.last_report: EvalReport | None = None
 
@@ -260,6 +269,50 @@ class EvaluationRunner:
         except Exception as exc:  # noqa: BLE001 - a broken callback must not abort the run
             logger.warning("evaluation progress callback failed (%s); ignoring", type(exc).__name__)
 
+    # --- id resolution ----------------------------------------------------
+
+    def _resolver(self, cases: Sequence[GoldenCase]) -> ChunkIdResolver:
+        """Build the resolver for this run.
+
+        A dataset path (or an explicit override) selects ``manifest.json`` next
+        to it. Direct :meth:`run` calls with synthetic ids keep the historical
+        identity behaviour; golden-looking ``<doc>::cNNNN`` ids still resolve
+        against the committed manifest.
+        """
+        if self.manifest_path is not None:
+            manifest = load_manifest(self.manifest_path)
+        elif self.dataset_path is not None:
+            manifest = load_manifest(self.dataset_path.parent / "manifest.json")
+        elif any("::c" in chunk_id for case in cases for chunk_id in case.relevant_chunk_ids):
+            manifest = load_manifest(DEFAULT_MANIFEST_PATH)
+        else:
+            manifest = None
+        return ChunkIdResolver(self.repo, manifest)
+
+    @staticmethod
+    def _resolution_warnings(
+        resolved: Sequence[Any], *, cases_resolved: int, cases_total: int
+    ) -> list[str]:
+        """Summarise unresolved ids; lead with a loud banner on total failure."""
+        warnings: list[str] = []
+        if cases_total and cases_resolved == 0:
+            warnings.append(
+                "RETRIEVAL IDS UNRESOLVED: golden doc ids do not match the live "
+                "corpus and no filename mapping could be applied, so retrieval "
+                "metrics are excluded (not scored zero). Regenerate the golden "
+                "set and manifest with scripts/build_golden.py, or seed the "
+                "corpus with scripts/seed_demo.py --data-dir DIR."
+            )
+        for item in resolved:
+            if item.unresolved_ids:
+                preview = ", ".join(item.unresolved_ids[:5])
+                more = " ..." if len(item.unresolved_ids) > 5 else ""
+                warnings.append(
+                    f"case {item.case.id}: {len(item.unresolved_ids)} relevant chunk id(s) "
+                    f"could not be resolved against the live corpus: {preview}{more}"
+                )
+        return warnings
+
     # --- run --------------------------------------------------------------
 
     async def run(
@@ -299,13 +352,41 @@ class EvaluationRunner:
                 details={"run_id": run_id},
             )
         cases = list(cases)
+        resolver = self._resolver(cases)
+        resolved_cases = resolver.resolve_all(cases)
+        unresolved_by_index = {
+            index for index, item in enumerate(resolved_cases) if not item.resolved
+        }
+        cases_resolved = len(cases) - len(unresolved_by_index)
+        unresolved_ids = sum(len(item.unresolved_ids) for item in resolved_cases)
+        resolution = {
+            "manifest_available": resolver.manifest_available,
+            "cases_resolved": cases_resolved,
+            "cases_total": len(cases),
+            "unresolved_chunk_ids": unresolved_ids,
+        }
+        warnings = list(resolver.warnings)
+        warnings.extend(
+            self._resolution_warnings(
+                resolved_cases, cases_resolved=cases_resolved, cases_total=len(cases)
+            )
+        )
+
         semaphore = asyncio.Semaphore(limit)
         started_at = datetime.now(UTC)
         wall_start = time.perf_counter()
 
         async def one(index: int, case: GoldenCase) -> dict[str, Any]:
             async with semaphore:
-                row = await self._run_case(case)
+                row = await self._run_case(resolved_cases[index].as_case())
+            if index in unresolved_by_index:
+                # An unresolved ground truth is NOT a zero score: exclude the
+                # retrieval metrics (and citation precision, which depends on
+                # the same ids) instead of silently dragging the mean down.
+                for name in ("recall@k", "mrr", "ndcg@k", "citation_precision"):
+                    row[name] = None
+                row["retrieval_metrics_available"] = False
+            row["retrieval_ids_resolved"] = index not in unresolved_by_index
             await self._notify(on_progress, index + 1, len(cases), case, row)
             return row
 
@@ -343,6 +424,8 @@ class EvaluationRunner:
             metrics=aggregates,
             per_item=rows,
             config=redacted,
+            warnings=warnings,
+            retrieval_resolution=resolution,
         )
         self.last_report = report
 
