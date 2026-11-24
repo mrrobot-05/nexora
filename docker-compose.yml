@@ -1,0 +1,50 @@
+# Nexora local stack. Stage 1: the API app module is still a stub, so the service
+# starts only once stage 7 implements create_app(). The image builds today.
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nexora-api
+    ports:
+      - "8000:8000"
+    environment:
+      NEXORA_API_HOST: 0.0.0.0
+      NEXORA_API_PORT: 8000
+      NEXORA_DATA_DIR: /app/data
+      # Provider keys: override via .env or uncomment and fill locally.
+      # NEXORA_GEMINI_API_KEY: ${NEXORA_GEMINI_API_KEY:-}
+      # NEXORA_OPENROUTER_API_KEY: ${NEXORA_OPENROUTER_API_KEY:-}
+      # NEXORA_OPENCODE_API_KEY: ${NEXORA_OPENCODE_API_KEY:-}
+      # NEXORA_NVIDIA_API_KEY: ${NEXORA_NVIDIA_API_KEY:-}
+    volumes:
+      - nexora-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+  ui:
+    image: python:3.11-slim
+    container_name: nexora-ui
+    working_dir: /app
+    depends_on:
+      - api
+    ports:
+      - "8501:8501"
+    environment:
+      PYTHONUNBUFFERED: "1"
+      NEXORA_API_BASE_URL: http://api:8000
+    volumes:
+      - ./frontend:/app/frontend:ro
+      - nexora-data:/app/data
+    command: >
+      sh -c "python -m pip install --no-cache-dir streamlit httpx python-dotenv
+      && python -m streamlit run frontend/app.py --server.port 8501 --server.address 0.0.0.0"
+    restart: unless-stopped
+
+volumes:
+  nexora-data:
