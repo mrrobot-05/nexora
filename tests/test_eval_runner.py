@@ -1,0 +1,298 @@
+"""Tests for the async evaluation runner (fake graph/repo) plus one slow integration.
+
+The fake graph exercises the runner contract without any network: canned
+``QueryResponse`` objects, per-case exceptions, trace lookups and concurrency.
+The final test builds the real graph with the offline hash embedder and mock
+provider over a temp corpus; it is marked ``slow``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from nexora.config import Settings
+from nexora.evaluation import metrics
+from nexora.evaluation.dataset import GoldenCase, load_dataset
+from nexora.evaluation.runner import EvalReport, EvaluationRunner, _retrieved_from_trace
+from nexora.models import Citation, QueryResponse, ValidationResult
+
+ROOT = Path(__file__).resolve().parents[1]
+GOLDEN = ROOT / "data" / "eval" / "golden.jsonl"
+
+
+def _case(index: int = 1) -> GoldenCase:
+    return GoldenCase.model_validate(
+        {
+            "id": f"q{index:03d}",
+            "query": f"question {index}",
+            "relevant_chunk_ids": ["b", "d"],
+            "relevant_doc_filenames": ["faq.txt"],
+            "expected_answer": "Refunds are available within 30 days.",
+            "must_cite_doc_ids": ["doc1"],
+            "must_cite_filenames": ["faq.txt"],
+            "expected_abstain": False,
+            "answerable": True,
+            "difficulty": "easy",
+            "tags": ["billing"],
+            "anchor": "30 days",
+            "notes": "test",
+        }
+    )
+
+
+def _response(
+    index: int, *, answer: str | None = None, citations: list[Citation] | None = None
+) -> QueryResponse:
+    return QueryResponse(
+        answer=answer or "Refunds are available within 30 days.",
+        citations=citations
+        or [Citation(index=1, chunk_id="b", doc_id="doc1", filename="faq.txt", quote="30 days")],
+        confidence=0.8,
+        abstained=False,
+        validation=ValidationResult(passed=True, quote_match_ratio=1.0),
+        trace_id=f"tr_{index}",
+    )
+
+
+class FakeRepo:
+    """Minimal repository: trace lookup and a single eval-run sink."""
+
+    def __init__(self, traces: dict[str, Any] | None = None) -> None:
+        self.traces = traces or {}
+        self.saved: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def get_trace(self, trace_id: str) -> dict[str, Any]:
+        if trace_id not in self.traces:
+            raise KeyError(trace_id)
+        return self.traces[trace_id]
+
+    def save_eval_run(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        self.saved.append((args, kwargs))
+        return {"run_id": args[0]}
+
+
+class FakeGraph:
+    """Canned responses keyed by query, with optional failures and delay."""
+
+    def __init__(
+        self,
+        responses: dict[str, QueryResponse],
+        *,
+        fails: set[str] | None = None,
+        delay: float = 0.0,
+    ) -> None:
+        self.responses = responses
+        self.fails = fails or set()
+        self.delay = delay
+        self.calls: list[str] = []
+        self.active = 0
+        self.max_active = 0
+
+    async def answer(self, request: Any) -> QueryResponse:
+        self.calls.append(request.query)
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            if request.query in self.fails:
+                raise RuntimeError("boom")
+            return self.responses[request.query]
+        finally:
+            self.active -= 1
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(data_dir=tmp_path / "data", llm_primary="mock", llm_fallback=["mock"])
+
+
+@pytest.mark.asyncio
+async def test_runner_aggregates_persists_once_and_writes_report(tmp_path: Path) -> None:
+    cases = [_case(i) for i in range(1, 4)]
+    graph = FakeGraph({case.query: _response(i) for i, case in enumerate(cases, 1)})
+    repo = FakeRepo()  # no retrieved ids in traces: honest None retrieval metrics
+    runner = EvaluationRunner(
+        graph,
+        repo,
+        _settings(tmp_path),
+        dataset_path=GOLDEN,
+        reports_dir=tmp_path / "reports",
+    )
+    report = await runner.run(cases, name="smoke")
+    assert isinstance(report, EvalReport)
+    assert report.cases == 3 and report.name == "smoke"
+    assert report.dataset == str(GOLDEN)
+    assert len(report.per_item) == 3
+    assert report.metrics["recall@k"] is None and report.metrics["n_recall@k"] == 0
+    assert report.metrics["answer_similarity"] == 1.0
+    assert report.metrics["n_answer_similarity"] == 3
+    assert report.metrics["answered"] == 3 and report.metrics["errors"] == 0
+    assert len(repo.saved) == 1
+    args, kwargs = repo.saved[0]
+    assert args[0] == report.run_id and args[1] == "smoke"
+    assert kwargs["duration_ms"] == report.duration_ms
+    assert "gemini_api_key" in report.config  # redacted settings snapshot
+    path = runner.last_report_path
+    assert path is not None and path.is_file()
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["run_id"] == report.run_id and written["cases"] == 3
+    assert written["metrics"]["answer_similarity"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_runner_case_error_does_not_abort_run(tmp_path: Path) -> None:
+    cases = [_case(i) for i in range(1, 4)]
+    graph = FakeGraph(
+        {case.query: _response(i) for i, case in enumerate(cases, 1)},
+        fails={cases[1].query},
+    )
+    runner = EvaluationRunner(
+        graph, FakeRepo(), _settings(tmp_path), reports_dir=tmp_path / "reports"
+    )
+    report = await runner.run(cases)
+    assert report.cases == 3
+    assert report.metrics["errors"] == 1 and report.metrics["answered"] == 2
+    assert report.per_item[1]["error"] == "RuntimeError: boom"
+    assert report.per_item[1]["pass"] is False
+    assert report.per_item[0]["pass"] is True and report.per_item[2]["pass"] is True
+    assert graph.calls == [case.query for case in cases]
+
+
+@pytest.mark.asyncio
+async def test_runner_concurrency_two_keeps_input_order(tmp_path: Path) -> None:
+    cases = [_case(i) for i in range(1, 5)]
+    graph = FakeGraph({case.query: _response(i) for i, case in enumerate(cases, 1)}, delay=0.01)
+    runner = EvaluationRunner(
+        graph, FakeRepo(), _settings(tmp_path), concurrency=2, reports_dir=tmp_path / "reports"
+    )
+    report = await runner.run(cases)
+    assert graph.max_active == 2
+    assert [row["id"] for row in report.per_item] == [case.id for case in cases]
+
+
+@pytest.mark.asyncio
+async def test_runner_reads_retrieved_ids_from_trace(tmp_path: Path) -> None:
+    case = _case()
+    response = _response(1)
+    traces = {
+        response.trace_id: {
+            "trace_id": response.trace_id,
+            "graph_trace": {
+                "retrieved": [
+                    {"chunk_id": "a", "doc_id": "doc0"},
+                    {"chunk_id": "b", "doc_id": "doc1"},
+                ]
+            },
+        }
+    }
+    runner = EvaluationRunner(
+        FakeGraph({case.query: response}),
+        FakeRepo(traces),
+        _settings(tmp_path),
+        reports_dir=tmp_path / "reports",
+    )
+    report = await runner.run([case])
+    assert report.metrics["recall@k"] == 0.5
+    assert report.metrics["mrr"] == 0.5
+    assert report.metrics["n_recall@k"] == 1
+    assert report.per_item[0]["retrieved_chunk_ids"] == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_runner_persist_false_and_progress_callback(tmp_path: Path) -> None:
+    cases = [_case(i) for i in range(1, 3)]
+    graph = FakeGraph({case.query: _response(i) for i, case in enumerate(cases, 1)})
+    repo = FakeRepo()
+    seen: list[int] = []
+    runner = EvaluationRunner(graph, repo, _settings(tmp_path), reports_dir=tmp_path / "reports")
+    report = await runner.run(cases, persist=False, on_progress=lambda *a: seen.append(a[0]))
+    assert repo.saved == []
+    assert seen == [1, 2]
+    assert report.cases == 2
+
+
+@pytest.mark.asyncio
+async def test_runner_run_from_file_filters_dataset(tmp_path: Path) -> None:
+    real_cases = load_dataset(GOLDEN)
+    responses = {
+        case.query: _response(i, answer=case.expected_answer)
+        for i, case in enumerate(real_cases[:3], 1)
+    }
+    runner = EvaluationRunner(
+        FakeGraph(responses),
+        FakeRepo(),
+        _settings(tmp_path),
+        reports_dir=tmp_path / "reports",
+    )
+    report = await runner.run_from_file(GOLDEN, limit=3, ids=["q001", "q002"])
+    assert report.cases == 2
+    assert [row["id"] for row in report.per_item] == ["q001", "q002"]
+    assert runner.dataset_path == Path(GOLDEN)
+
+
+def test_retrieved_from_trace_extractors() -> None:
+    assert _retrieved_from_trace({"graph_trace": {"retrieved_chunk_ids": ["x", "y"]}}) == ["x", "y"]
+    assert _retrieved_from_trace({"metrics": {"retrieved": [{"chunk_id": "z"}]}}) == ["z"]
+    assert _retrieved_from_trace({"spans": [{"attributes": {"chunk_ids": ["p", "q"]}}]}) == [
+        "p",
+        "q",
+    ]
+    # retrieved_count alone is NOT a ranking: never invent ids from it.
+    assert _retrieved_from_trace({"graph_trace": {"retrieved_count": 6}}) is None
+    assert _retrieved_from_trace({"graph_trace": {"citations": [{"chunk_id": "c"}]}}) is None
+
+
+def test_runner_rejects_unsupported_concurrency(tmp_path: Path) -> None:
+    with pytest.raises(Exception, match="concurrency"):
+        EvaluationRunner(FakeGraph({}), FakeRepo(), _settings(tmp_path), concurrency=3)
+    runner = EvaluationRunner(FakeGraph({}), FakeRepo(), _settings(tmp_path))
+    with pytest.raises(Exception, match="concurrency"):
+        asyncio.run(runner.run([], concurrency=8))
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_integration_real_graph_hash_embedder_mock_provider(tmp_path: Path) -> None:
+    """Offline end-to-end: real indexes + graph, temp corpus, five golden cases."""
+    pytest.importorskip("fitz", reason="PyMuPDF is not installed")
+    pytest.importorskip("docx", reason="python-docx is not installed")
+    pytest.importorskip("bs4", reason="beautifulsoup4 is not installed")
+    pytest.importorskip("chromadb", reason="chromadb is not installed")
+    import sys
+
+    scripts = str(ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from build_golden import ingest_corpus
+
+    from nexora.graph.workflow import build_graph
+    from nexora.storage.db import init_db
+    from nexora.storage.repository import Repository
+
+    data_dir = tmp_path / "data"
+    ingest_corpus(data_dir)
+    settings = Settings(
+        data_dir=data_dir,
+        embedding_backend="hash",
+        llm_primary="mock",
+        llm_fallback=["mock"],
+    )
+    database = init_db(settings.db_path)
+    repo = Repository(database)
+    graph = build_graph(settings, repo)
+    try:
+        runner = EvaluationRunner(graph, repo, settings, reports_dir=tmp_path / "reports")
+        report = await runner.run(load_dataset(GOLDEN)[:5], persist=False)
+        assert report.cases == 5
+        assert len(report.per_item) == 5
+        assert any(report.metrics[name] is not None for name in metrics.METRIC_NAMES), (
+            "no metric could be computed"
+        )
+    finally:
+        await graph.aclose()
+        database.close()

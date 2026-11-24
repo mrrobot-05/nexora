@@ -1,6 +1,376 @@
-"""Golden dataset evaluation runner.
+"""Golden-set evaluation runner.
 
-Contract: load golden jsonl, run each query through the graph, compute metrics,
-write a report to settings.eval_dir / reports/ with per-case diagnostics.
+The runner executes each case through the *real* ``NexoraGraph.answer`` pipeline
+(mock or live provider, whatever the graph is wired with), times it, computes
+:mod:`nexora.evaluation.metrics` and produces a persisted :class:`EvalReport`.
+
+Retrieval ranking ids are read from the persisted trace, never from the
+``QueryResponse`` (which intentionally exposes only citations).  The current
+graph persists ``retrieved_count`` but not the ordered ``retrieved`` chunks, so
+with the unmodified graph the three ranking metrics are honestly ``None``; see
+``docs/EVALUATION.md``.  A trace that does carry ``retrieved`` /
+``retrieved_chunk_ids`` (a fake in tests, or a future graph version) is used
+directly.  Citations are **not** treated as the retrieved ranking: they are a
+filtered subset and would inflate recall.
 """
-# TODO(stage-8): implement the evaluation runner and report writer.
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import time
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from nexora.core.errors import EvaluationError
+from nexora.models import QueryRequest
+
+from . import metrics
+from .dataset import GoldenCase, filter_cases, load_dataset
+
+#: Supported concurrency values.  One is the default: free-tier providers have
+#: tight rate limits and sequential runs keep ordering and timings comparable.
+SUPPORTED_CONCURRENCY = (1, 2, 4)
+
+#: Trace keys known to hold the *ordered retrieved ranking* (not citations).
+_RETRIEVAL_KEYS = (
+    "retrieved",
+    "retrieved_chunks",
+    "retrieved_chunk_ids",
+    "retrieval_chunk_ids",
+    "top_chunk_ids",
+)
+
+
+class EvalReport(BaseModel):
+    """Serializable summary of one evaluation run (also stored in SQLite)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    run_id: str
+    name: str
+    dataset: str | None = None
+    cases: int
+    started_at: str
+    duration_ms: float
+    metrics: dict[str, Any]
+    per_item: list[dict[str, Any]] = Field(default_factory=list)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+def _extract_chunk_ids(value: Any, depth: int = 0) -> list[str] | None:
+    """Pull ordered chunk ids out of a trace value; ``None`` means 'not present'.
+
+    Handles ``RetrievedChunk`` models, dicts with ``chunk_id``, and lists of
+    either.  Recursion is shallow and bounded to avoid walking unrelated spans.
+    """
+    if depth > 4 or value is None:
+        return None
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, Mapping):
+        chunk_id = value.get("chunk_id") or value.get("id")
+        if isinstance(chunk_id, str) and chunk_id:
+            return [chunk_id]
+        for key in _RETRIEVAL_KEYS:
+            if key in value:
+                found = _extract_chunk_ids(value[key], depth + 1)
+                if found is not None:
+                    return found
+        return None
+    if isinstance(value, (list, tuple)):
+        collected: list[str] = []
+        for item in value:
+            found = _extract_chunk_ids(item, depth + 1)
+            if found is not None:
+                collected.extend(found)
+        return collected
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        collected: list[str] = []
+        for item in value:
+            chunk_id = getattr(item, "chunk_id", None)
+            if isinstance(chunk_id, str):
+                collected.append(chunk_id)
+        return collected
+    return None
+
+
+def _retrieved_from_trace(trace: Any) -> list[str] | None:
+    """Find the ordered retrieved ids in a stored trace, if they are there."""
+    if not isinstance(trace, Mapping):
+        return None
+    graph = trace.get("graph_trace")
+    graph = graph if isinstance(graph, Mapping) else {}
+    raw_metrics = graph.get("metrics") or trace.get("metrics") or {}
+    metrics_map = raw_metrics if isinstance(raw_metrics, Mapping) else {}
+    for source in (trace, graph, metrics_map):
+        for key in _RETRIEVAL_KEYS:
+            if key in source:
+                found = _extract_chunk_ids(source[key])
+                if found is not None:
+                    return found
+    for source in (graph, trace):
+        spans = source.get("spans") or []
+        if not isinstance(spans, (list, tuple)):
+            continue
+        for span in spans:
+            attributes = span.get("attributes") if isinstance(span, Mapping) else None
+            if not isinstance(attributes, Mapping):
+                continue
+            for key in ("retrieved_chunk_ids", "chunk_ids", "retrieved"):
+                if key in attributes:
+                    found = _extract_chunk_ids(attributes[key])
+                    if found is not None:
+                        return found
+    return None
+
+
+class EvaluationRunner:
+    """Run golden cases through a graph and persist the resulting report.
+
+    Parameters
+    ----------
+    graph, repo, settings:
+        The already-built graph facade, its repository and the (redacted at
+        report time) settings object.  The runner never builds either stack.
+    dataset_path:
+        Optional path recorded in the report and used by :meth:`run_from_file`.
+    reports_dir:
+        Where to write ``eval_<timestamp>.json``; defaults to ``reports/`` in
+        the current working directory.  Tests can point this at a temp dir.
+    concurrency:
+        ``1`` (default, sequential), ``2`` or ``4``.  Can be overridden per run.
+    """
+
+    def __init__(
+        self,
+        graph: Any,
+        repo: Any,
+        settings: Any,
+        *,
+        dataset_path: str | Path | None = None,
+        reports_dir: str | Path | None = None,
+        concurrency: int = 1,
+    ) -> None:
+        if concurrency not in SUPPORTED_CONCURRENCY:
+            raise EvaluationError(
+                f"concurrency must be one of {SUPPORTED_CONCURRENCY}, got {concurrency!r}",
+                details={"concurrency": concurrency},
+            )
+        self.graph = graph
+        self.repo = repo
+        self.settings = settings
+        self.dataset_path = Path(dataset_path) if dataset_path is not None else None
+        self.reports_dir = Path(reports_dir) if reports_dir is not None else Path("reports")
+        self.concurrency = concurrency
+        self.last_report_path: Path | None = None
+        self.last_report: EvalReport | None = None
+
+    # --- trace plumbing ---------------------------------------------------
+
+    def _trace_from_repo(self, trace_id: str) -> Any:
+        try:
+            return self.repo.get_trace(trace_id)
+        except Exception:  # noqa: BLE001 - missing/corrupt trace is not a case failure
+            return None
+
+    def _trace_from_store(self, trace_id: str) -> Any:
+        store = getattr(self.graph, "trace_store", None)
+        getter = getattr(store, "get", None)
+        if getter is None:
+            return None
+        try:
+            return getter(trace_id)
+        except Exception:  # noqa: BLE001 - diagnostics must never fail a run
+            return None
+
+    def _retrieved_ids(self, trace_id: str) -> list[str] | None:
+        """Ordered retrieved chunk ids, or ``None`` when traces do not store them."""
+        for trace in (self._trace_from_repo(trace_id), self._trace_from_store(trace_id)):
+            found = _retrieved_from_trace(trace)
+            if found is not None:
+                return found
+        return None
+
+    # --- single case ------------------------------------------------------
+
+    async def _run_case(self, case: GoldenCase) -> dict[str, Any]:
+        request = QueryRequest(query=case.query)
+        error: str | None = None
+        response: Any = None
+        started = time.perf_counter()
+        try:
+            response = await self.graph.answer(request)
+        except Exception as exc:  # noqa: BLE001 - one bad case must not abort the run
+            error = f"{type(exc).__name__}: {exc}"
+        latency_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 4)
+
+        retrieved: list[str] | None = None
+        if response is not None:
+            trace_id = getattr(response, "trace_id", None) or (
+                response.get("trace_id") if isinstance(response, Mapping) else None
+            )
+            if trace_id:
+                retrieved = self._retrieved_ids(str(trace_id))
+
+        return metrics.per_case_report(
+            case,
+            {
+                "response": response,
+                "retrieved_chunk_ids": retrieved,
+                "latency_ms": latency_ms,
+                "error": error,
+            },
+        )
+
+    async def _notify(
+        self,
+        on_progress: Any,
+        completed: int,
+        total: int,
+        case: GoldenCase,
+        row: dict[str, Any],
+    ) -> None:
+        if on_progress is None:
+            return
+        try:
+            outcome = on_progress(completed, total, case, row)
+            if inspect.isawaitable(outcome):
+                await outcome
+        except Exception:  # noqa: BLE001 - a broken callback must not abort the run
+            pass
+
+    # --- run --------------------------------------------------------------
+
+    async def run(
+        self,
+        cases: Sequence[GoldenCase],
+        *,
+        name: str | None = None,
+        persist: bool = True,
+        on_progress: Any = None,
+        concurrency: int | None = None,
+    ) -> EvalReport:
+        """Evaluate *cases* and return an :class:`EvalReport`.
+
+        Concurrency is taken from the constructor (``1`` by default) unless
+        *concurrency* overrides it.  Cases are always returned in input order
+        even when executed concurrently.  Per-case exceptions become ``error``
+        rows and never abort the run.
+
+        The report is persisted once via ``repo.save_eval_run(...)`` when
+        *persist* is true, and always written to
+        ``reports/eval_<timestamp>.json`` (the path is available afterwards as
+        ``runner.last_report_path``).
+        """
+        limit = self.concurrency if concurrency is None else concurrency
+        if limit not in SUPPORTED_CONCURRENCY:
+            raise EvaluationError(
+                f"concurrency must be one of {SUPPORTED_CONCURRENCY}, got {limit!r}",
+                details={"concurrency": limit},
+            )
+        cases = list(cases)
+        semaphore = asyncio.Semaphore(limit)
+        started_at = datetime.now(UTC)
+        wall_start = time.perf_counter()
+
+        async def one(index: int, case: GoldenCase) -> dict[str, Any]:
+            async with semaphore:
+                row = await self._run_case(case)
+            await self._notify(on_progress, index + 1, len(cases), case, row)
+            return row
+
+        rows = await asyncio.gather(*(one(index, case) for index, case in enumerate(cases)))
+        duration_ms = round(max(0.0, (time.perf_counter() - wall_start) * 1000.0), 4)
+        aggregates = metrics.aggregate(rows)
+
+        redacted: dict[str, Any] = {}
+        if self.settings is not None:
+            serializer = getattr(self.settings, "redacted", None)
+            redacted = dict(serializer()) if callable(serializer) else {}
+        redacted.update(
+            {
+                "dataset_path": str(self.dataset_path) if self.dataset_path else None,
+                "concurrency": limit,
+                "cases": len(cases),
+                "name": name or "golden",
+                "retrieval_metrics_available": sum(
+                    1 for row in rows if row.get("retrieval_metrics_available")
+                ),
+            }
+        )
+        report = EvalReport(
+            run_id=f"eval_{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}_{uuid4().hex[:8]}",
+            name=name or "golden",
+            dataset=str(self.dataset_path) if self.dataset_path else None,
+            cases=len(cases),
+            started_at=started_at.isoformat(),
+            duration_ms=duration_ms,
+            metrics=aggregates,
+            per_item=rows,
+            config=redacted,
+        )
+        self.last_report = report
+
+        if persist and self.repo is not None:
+            save = getattr(self.repo, "save_eval_run", None)
+            if callable(save):
+                save(
+                    report.run_id,
+                    report.name,
+                    report.dataset,
+                    report.config,
+                    report.metrics,
+                    report.per_item,
+                    created_at=report.started_at,
+                    duration_ms=report.duration_ms,
+                )
+
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
+        path = self.reports_dir / f"eval_{stamp}.json"
+        path.write_text(
+            json.dumps(report.model_dump(mode="json"), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        self.last_report_path = path
+        return report
+
+    async def run_from_file(
+        self,
+        path: str | Path,
+        *,
+        name: str | None = None,
+        persist: bool = True,
+        on_progress: Any = None,
+        concurrency: int | None = None,
+        tags: Sequence[str] | None = None,
+        difficulties: Sequence[str] | None = None,
+        limit: int | None = None,
+        ids: Sequence[str] | None = None,
+    ) -> EvalReport:
+        """Load, filter and evaluate a golden JSONL file in one call."""
+        cases = filter_cases(
+            load_dataset(path),
+            tags=tags,
+            difficulties=difficulties,
+            limit=limit,
+            ids=ids,
+        )
+        self.dataset_path = Path(path)
+        return await self.run(
+            cases,
+            name=name,
+            persist=persist,
+            on_progress=on_progress,
+            concurrency=concurrency,
+        )
+
+
+__all__ = ["SUPPORTED_CONCURRENCY", "EvalReport", "EvaluationRunner"]

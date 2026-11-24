@@ -1,2 +1,276 @@
-"""CLI: python scripts/run_eval.py [--dataset path] -> run golden evaluation."""
-# TODO(stage-8): implement the evaluation CLI.
+"""CLI: run the golden evaluation set against the real agentic RAG graph.
+
+Examples (PowerShell, from the repository root)::
+
+    $env:PYTHONPATH='src'; .\\.venv\\Scripts\\python.exe scripts/run_eval.py --provider mock --limit 48
+    $env:PYTHONPATH='src'; .\\.venv\\Scripts\\python.exe scripts/run_eval.py --tag security --json
+
+The CLI builds settings, SQLite repository, index stack and graph itself.  If
+the repository is empty, the five bundled sample documents are ingested through
+``build_golden.ingest_corpus`` so the chunk ids match ``data/eval/golden.jsonl``.
+``scripts/seed_demo.py`` is a stage-9 stub, so ingestion is done inline here;
+the deterministic doc ids come from the real ingestion pipeline.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+_SCRIPTS = str(Path(__file__).resolve().parent)
+_SRC = str(ROOT / "src")
+for _entry in (_SCRIPTS, _SRC):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
+
+DEFAULT_DATASET = ROOT / "data" / "eval" / "golden.jsonl"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Argument parser shared by ``main`` and CLI tests."""
+    parser = argparse.ArgumentParser(
+        prog="run_eval",
+        description="Evaluate Nexora against the golden JSONL dataset (offline mock by default).",
+    )
+    parser.add_argument("--dataset", default=str(DEFAULT_DATASET), help="golden JSONL path")
+    parser.add_argument("--limit", type=int, default=None, help="evaluate at most N cases")
+    parser.add_argument(
+        "--tag", action="append", default=None, help="tag filter (repeatable, OR semantics)"
+    )
+    parser.add_argument(
+        "--difficulty", action="append", default=None, help="difficulty filter (repeatable)"
+    )
+    parser.add_argument("--name", default=None, help="human-readable run name")
+    parser.add_argument(
+        "--json", action="store_true", help="print only a machine-readable JSON summary to stdout"
+    )
+    parser.add_argument("--quiet", action="store_true", help="suppress progress and ASCII report")
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        choices=(1, 2, 4),
+        default=1,
+        help="cases in flight (default 1: free-tier quota and determinism)",
+    )
+    parser.add_argument(
+        "--provider", default=None, help="override NEXORA_LLM_PRIMARY before building the graph"
+    )
+    parser.add_argument(
+        "--seed-demo",
+        action="store_true",
+        help="ingest data/samples/ into the real data dir before evaluating",
+    )
+    parser.add_argument(
+        "--fail-under",
+        type=float,
+        default=0.0,
+        help="non-zero exit when the chosen metric is below this threshold (default 0.0)",
+    )
+    parser.add_argument("--fail-metric", default="recall@k", help="metric checked by --fail-under")
+    return parser
+
+
+def _build_stack(args: argparse.Namespace) -> tuple[Any, Any, Any, Any]:
+    """Build settings, repo, indexes and graph; seed samples when needed."""
+    from nexora.config import Settings, reset_settings_cache
+    from nexora.graph.workflow import build_graph
+    from nexora.storage.db import init_db
+    from nexora.storage.repository import Repository
+
+    if args.provider:
+        os.environ["NEXORA_LLM_PRIMARY"] = args.provider
+    # The golden set was derived with the offline hash embedder.  Unless the
+    # operator explicitly configured another backend, keep the whole run
+    # network-free (no sentence-transformers weight download) and fingerprint-
+    # compatible with those chunks.
+    os.environ.setdefault("NEXORA_EMBEDDING_BACKEND", "hash")
+    reset_settings_cache()
+    settings = Settings()
+    database = init_db(settings.db_path)
+    repo = Repository(database)
+
+    documents = repo.document_stats().get("documents", 0)
+    note = None
+    if args.seed_demo or not documents:
+        if documents:
+            note = "demo corpus already indexed; --seed-demo is a no-op on a populated db"
+        else:
+            from build_golden import ingest_corpus
+
+            ingest_corpus(settings.data_dir)
+            documents = repo.document_stats().get("documents", 0)
+            note = f"indexed {documents} bundled sample documents into {settings.data_dir}"
+        if not args.quiet:
+            print(f"run_eval: {note}", file=sys.stderr if args.json else sys.stdout)
+
+    graph = build_graph(settings, repo)
+    return settings, repo, graph, database
+
+
+def _format_value(value: Any) -> str:
+    if value is None:
+        return "unavailable"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return f"{float(value):.4f}"
+
+
+def _optional_mean(values: list[float]) -> float | None:
+    usable = [float(value) for value in values if value is not None]
+    return sum(usable) / len(usable) if usable else None
+
+
+def _print_human(report: Any, report_path: Path, dataset_path: str, fail_metric: str) -> None:
+    """Print an ASCII metrics table, slices, worst cases and the report path."""
+    display_metrics = (
+        "recall@k",
+        "mrr",
+        "ndcg@k",
+        "citation_precision",
+        "citation_recall",
+        "faithfulness",
+        "answer_similarity",
+        "abstention_accuracy",
+        "answer_contains_expected",
+    )
+    print(f"\nNexora evaluation: {report.name}")
+    print(f"  run id    : {report.run_id}")
+    print(f"  dataset   : {dataset_path}")
+    print(
+        f"  cases     : {report.cases}  (answered {report.metrics.get('answered', 0)}, "
+        f"abstained {report.metrics.get('abstained', 0)}, "
+        f"errors {report.metrics.get('errors', 0)})"
+    )
+    print(f"  duration  : {report.duration_ms:.4f} ms")
+    print(f"  gate      : {fail_metric} >= {_format_value(report.metrics.get(fail_metric))}")
+
+    print("\nMetrics")
+    print(f"  {'metric':<27} {'value':>12} {'n':>5}")
+    print("  " + "-" * 46)
+    for name in display_metrics:
+        count = report.metrics.get(f"n_{name}")
+        print(
+            f"  {name:<27} {_format_value(report.metrics.get(name)):>12} "
+            f"{str(count if count is not None else '-'):>5}"
+        )
+
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in report.per_item:
+        groups[str(row.get("difficulty") or "unknown")].append(row)
+    print("\nBy difficulty")
+    print(f"  {'level':<10} {'cases':>5} {'pass':>5} {'abst':>5} {'sim':>9} {'abst.acc':>9}")
+    print("  " + "-" * 48)
+    for level in sorted(groups):
+        rows = groups[level]
+        sim = _optional_mean([row.get("answer_similarity") for row in rows])
+        acc = _optional_mean([row.get("abstention_correct") for row in rows])
+        print(
+            f"  {level:<10} {len(rows):>5} "
+            f"{sum(1 for row in rows if row.get('pass')):>5} "
+            f"{sum(1 for row in rows if row.get('abstained')):>5} "
+            f"{_format_value(sim):>9} {_format_value(acc):>9}"
+        )
+
+    worst = sorted(
+        report.per_item,
+        key=lambda row: (
+            bool(row.get("pass")),
+            row.get("answer_similarity") if row.get("answer_similarity") is not None else -1.0,
+            str(row.get("id")),
+        ),
+    )[:5]
+    print("\n5 worst cases")
+    for row in worst:
+        reason = str(row.get("reason") or "no reason recorded")
+        if len(reason) > 96:
+            reason = reason[:93] + "..."
+        answer = str(row.get("answer") or "").replace("\n", " ")
+        if len(answer) > 60:
+            answer = answer[:57] + "..."
+        print(f"  {str(row.get('id')):<7} {str(row.get('difficulty')):<7} {reason}")
+        print(f"          answer: {answer!r}")
+
+    print(f"\nReport: {report_path}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point; returns the process exit code."""
+    args = build_parser().parse_args(argv)
+    try:
+        from nexora.evaluation.dataset import filter_cases, load_dataset
+        from nexora.evaluation.runner import EvaluationRunner
+
+        all_cases = load_dataset(args.dataset)
+        cases = filter_cases(
+            all_cases, tags=args.tag, difficulties=args.difficulty, limit=args.limit
+        )
+        settings, repo, graph, _database = _build_stack(args)
+        runner = EvaluationRunner(
+            graph, repo, settings, dataset_path=args.dataset, concurrency=args.concurrency
+        )
+
+        def progress(completed: int, total: int, case: Any, row: dict[str, Any]) -> None:
+            if not args.quiet and not args.json:
+                state = "ok" if row.get("pass") else "FAIL"
+                print(f"  [{completed}/{total}] {case.id} {state}", flush=True)
+
+        report = asyncio.run(
+            runner.run(
+                cases,
+                name=args.name,
+                on_progress=progress,
+                concurrency=args.concurrency,
+            )
+        )
+        report_path = runner.last_report_path or Path("reports")
+
+        value = report.metrics.get(args.fail_metric)
+        failure_reason: str | None = None
+        if value is None:
+            if args.fail_under > 0:
+                failure_reason = (
+                    f"{args.fail_metric} is unavailable (no contributing cases); "
+                    f"cannot satisfy --fail-under {args.fail_under}"
+                )
+        elif float(value) < args.fail_under:
+            failure_reason = (
+                f"{args.fail_metric}={float(value):.4f} below --fail-under {args.fail_under}"
+            )
+        passed = failure_reason is None
+
+        if args.json:
+            summary = {
+                "run_id": report.run_id,
+                "name": report.name,
+                "dataset": report.dataset,
+                "cases": report.cases,
+                "duration_ms": report.duration_ms,
+                "metrics": report.metrics,
+                "report_path": str(report_path),
+                "fail_metric": args.fail_metric,
+                "fail_under": args.fail_under,
+                "passed": passed,
+                "failure_reason": failure_reason,
+            }
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        elif not args.quiet:
+            _print_human(report, report_path, str(args.dataset), args.fail_metric)
+            if failure_reason:
+                print(f"FAIL: {failure_reason}")
+        if failure_reason and args.quiet and not args.json:
+            print(f"run_eval: FAIL: {failure_reason}", file=sys.stderr)
+        return 0 if passed else 1
+    except Exception as exc:  # noqa: BLE001 - CLI must fail loudly, not traceback
+        print(f"run_eval: FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
