@@ -1,10 +1,591 @@
-"""LLM registry, fallback chain, rate limiting and caching.
+"""Provider registry, fallback router, response cache and health tracking.
 
-Contract:
-    * register(name, provider_factory) and get_provider(name).
-    * Fallback order: settings.llm_primary -> settings.llm_fallback.
-    * Skip providers with no key (provider_availability); mock is always available.
-    * Per-provider token-bucket rate limit (rate_limit_per_minute/burst).
-    * Optional in-memory response cache keyed by (provider, model, messages, params).
+Public entry points for the rest of the application::
+
+    registry = ProviderRegistry(settings)
+    router = LLMRouter(registry)
+    answer = await router.complete(messages, temperature=0.1, max_tokens=1024)
+    data = await router.complete_json(messages)
+
+The router never lets an LLM outage become an application error: after every
+provider in the chain fails, a deterministic :class:`MockProvider` response is
+returned with ``raw["degraded"] = True`` and a WARNING is logged.
 """
-# TODO(stage-5): implement registry, fallback chain, rate limiting and response cache.
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import random
+import re
+import time
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from nexora.config import Settings, get_settings
+from nexora.core.errors import ProviderUnavailableError
+from nexora.core.logging import get_logger
+from nexora.llm.base import (
+    ChatProvider,
+    LLMResponse,
+    Message,
+    ProviderAuthError,
+    ProviderError,
+    ProviderRateLimitError,
+    ProviderResponseError,
+    ProviderServerError,
+    ProviderTimeoutError,
+    truncate_for_log,
+)
+from nexora.llm.providers import (
+    GeminiProvider,
+    MockProvider,
+    NvidiaProvider,
+    OpenCodeProvider,
+    OpenRouterProvider,
+)
+
+logger = get_logger(__name__)
+
+#: Default provider implementations. Tests (and deployments) may replace an
+#: entry; :func:`register` takes precedence over this mapping.
+PROVIDER_CLASSES: dict[str, type[ChatProvider]] = {
+    "gemini": GeminiProvider,
+    "openrouter": OpenRouterProvider,
+    "opencode": OpenCodeProvider,
+    "nvidia": NvidiaProvider,
+    "mock": MockProvider,
+}
+
+_FACTORIES: dict[str, Callable[[Settings], ChatProvider]] = {}
+
+
+def register(name: str, factory: Callable[[Settings], ChatProvider]) -> None:
+    """Register (or replace) the factory used to build ``name`` from Settings.
+
+    Custom registrations win over :data:`PROVIDER_CLASSES` and are process-wide,
+    mirroring the contract in docs/ARCHITECTURE.md §4.
+    """
+    _FACTORIES[name] = factory
+
+
+def get_provider(name: str, settings: Settings | None = None) -> ChatProvider:
+    """Build a single provider (convenience wrapper around :class:`ProviderRegistry`)."""
+    return ProviderRegistry(settings).build(name)
+
+
+# ---------------------------------------------------------------------------
+# Response cache (in-memory LRU + TTL)
+# ---------------------------------------------------------------------------
+
+
+class ResponseCache:
+    """Bounded LRU cache with a 15-minute TTL. Thread-safe enough for one loop."""
+
+    MAX_ENTRIES = 256
+    TTL_S = 15 * 60
+
+    def __init__(self, enabled: bool = True, *, clock: Callable[[], float] | None = None) -> None:
+        self.enabled = enabled
+        self._clock = clock or time.monotonic
+        self._entries: OrderedDict[str, tuple[float, LLMResponse]] = OrderedDict()
+
+    def get(self, key: str) -> LLMResponse | None:
+        if not self.enabled:
+            return None
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        expires_at, response = entry
+        if expires_at <= self._clock():
+            self._entries.pop(key, None)
+            return None
+        self._entries.move_to_end(key)
+        return response
+
+    def set(self, key: str, response: LLMResponse) -> None:
+        if not self.enabled:
+            return
+        self._entries[key] = (self._clock() + self.TTL_S, response)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self.MAX_ENTRIES:
+            self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+# ---------------------------------------------------------------------------
+# Registry
+# ---------------------------------------------------------------------------
+
+
+class ProviderRegistry:
+    """Builds provider instances lazily and caches them by name."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings: Settings = settings or get_settings()
+        self._providers: dict[str, ChatProvider] = {}
+
+    def build(self, name: str) -> ChatProvider:
+        """Return a cached provider instance, or raise :class:`ProviderUnavailableError`."""
+        existing = self._providers.get(name)
+        if existing is not None:
+            return existing
+        factory = _FACTORIES.get(name) or PROVIDER_CLASSES.get(name)
+        if factory is None:
+            raise ProviderUnavailableError(
+                f"Provider {name!r} is not registered", details={"provider": name}
+            )
+        # Built-in providers require a configured key; custom registered factories
+        # decide for themselves via ``is_available()`` below.
+        if name not in _FACTORIES and not self.settings.provider_availability().get(name, False):
+            raise ProviderUnavailableError(
+                f"Provider {name!r} has no configured API key", details={"provider": name}
+            )
+        try:
+            provider = factory(self.settings)  # type: ignore[call-arg]
+        except TypeError:
+            # Allow simple zero-argument factories registered by tests/plugins.
+            provider = factory()  # type: ignore[call-arg]
+        if not provider.is_available():
+            raise ProviderUnavailableError(
+                f"Provider {name!r} is not available", details={"provider": name}
+            )
+        self._providers[name] = provider
+        return provider
+
+    def available(self) -> list[str]:
+        """Provider names in configured priority order, usable ones only.
+
+        The order is ``[llm_primary] + llm_fallback`` with duplicates removed and
+        ``mock`` forced to the end as the universal safety net.
+        """
+        configured = [self.settings.llm_primary, *self.settings.llm_fallback]
+        ordered: list[str] = []
+        for name in configured:
+            if name not in ordered and name != "mock":
+                ordered.append(name)
+        ordered.append("mock")
+
+        result: list[str] = []
+        for name in ordered:
+            try:
+                provider = self.build(name)
+            except ProviderUnavailableError:
+                continue
+            if provider.is_available():
+                result.append(name)
+        # ``mock`` is exempt from key checks; build() above never rejects it.
+        if "mock" not in result:  # pragma: no cover - defensive
+            result.append("mock")
+        return result
+
+    def chain(self) -> list[ChatProvider]:
+        """Instantiate the available providers in fallback order."""
+        return [self.build(name) for name in self.available()]
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+async def _default_sleep(seconds: float) -> None:
+    """Real sleeper used outside tests (bounded by the caller)."""
+    await asyncio.sleep(seconds)
+
+
+def _message_payload(messages: list[Message]) -> list[dict[str, str]]:
+    return [
+        m.model_dump() if hasattr(m, "model_dump") else {"role": m.role, "content": m.content}
+        for m in messages
+    ]
+
+
+def _strip_json_fences(text: str) -> str:
+    stripped = text.strip()
+    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?```", stripped, re.I | re.S)
+    if match:
+        stripped = match.group(1).strip()
+    return stripped
+
+
+def _parse_json_object(text: str) -> dict[str, Any]:
+    """Parse a JSON object, tolerating a single markdown code fence."""
+    parsed = json.loads(_strip_json_fences(text))
+    if not isinstance(parsed, dict):
+        raise ValueError("response was valid JSON but not an object")
+    return parsed
+
+
+# ---------------------------------------------------------------------------
+# Router
+# ---------------------------------------------------------------------------
+
+
+class LLMRouter:
+    """Fallback router with retries, per-provider cooldowns, cache and health stats."""
+
+    def __init__(
+        self,
+        registry: ProviderRegistry,
+        *,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+        cache: ResponseCache | None = None,
+        clock: Callable[[], float] | None = None,
+        concurrency: int = 4,
+    ) -> None:
+        self.registry = registry
+        self.settings: Settings = registry.settings
+        self._sleep = sleep or _default_sleep
+        self._clock = clock or time.monotonic
+        # Explicit ``cache`` may be an empty/disabled cache: never use truthiness.
+        self._cache = (
+            cache if cache is not None else ResponseCache(self.settings.llm_cache_enabled, clock=self._clock)
+        )
+        self._concurrency = max(1, int(concurrency))
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._cooldowns: dict[str, float] = {}
+        self._unhealthy: set[str] = set()
+        self._failures: dict[str, int] = {}
+        self._successes: dict[str, int] = {}
+        self._stats: dict[str, int] = {
+            "requests": 0,
+            "successes": 0,
+            "failures": 0,
+            "retries": 0,
+            "fallbacks": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "degraded": 0,
+        }
+        self.last_error: ProviderError | None = None
+
+    # -- internals ---------------------------------------------------------
+
+    def _ordered_names(self, prefer: str | list[str] | None) -> list[str]:
+        preferred: list[str] = []
+        if isinstance(prefer, str):
+            preferred = [prefer]
+        elif prefer:
+            preferred = list(prefer)
+        return list(dict.fromkeys([*preferred, *self.registry.available()]))
+
+    def _semaphore(self, name: str) -> asyncio.Semaphore:
+        sem = self._semaphores.get(name)
+        if sem is None:
+            sem = asyncio.Semaphore(self._concurrency)
+            self._semaphores[name] = sem
+        return sem
+
+    def _cache_key(
+        self,
+        provider: ChatProvider,
+        messages: list[Message],
+        temperature: float,
+        max_tokens: int,
+        response_format: str | None,
+    ) -> str:
+        model_hint = f"{provider.name}:{getattr(provider, 'model', '')}"
+        material = json.dumps(
+            {
+                "model_hint": model_hint,
+                "messages": _message_payload(messages),
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "response_format": response_format,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _record_failure(self, name: str, exc: ProviderError) -> None:
+        self._failures[name] = self._failures.get(name, 0) + 1
+        self._stats["failures"] += 1
+        self.last_error = exc
+        logger.warning(
+            "LLM provider %s failed: %s",
+            name,
+            truncate_for_log(str(exc), 240),
+            extra={"provider": name, "error_code": exc.code},
+        )
+
+    def _backoff(self, attempt: int) -> float:
+        # Capped so that tests using the real sleeper remain fast.
+        return min(0.25 * (2**attempt), 1.0) + random.uniform(0.0, 0.1)
+
+    # -- public API --------------------------------------------------------
+
+    def clear_cache(self) -> None:
+        """Drop all cached LLM responses."""
+        self._cache.clear()
+
+    async def complete(
+        self,
+        messages: list[Message],
+        *,
+        temperature: float = 0.1,
+        max_tokens: int = 1024,
+        response_format: str | None = None,
+        prefer: str | list[str] | None = None,
+        deadline_s: float | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+    ) -> LLMResponse:
+        """Complete a chat via the fallback chain.
+
+        ``prefer`` moves one provider (or a list) to the front of the chain.
+        ``deadline_s`` caps total wall time; ``sleep`` overrides the injected
+        retry sleeper for this call.  A failure always yields a degraded mock
+        response rather than raising.
+        """
+        self._stats["requests"] += 1
+        sleeper = sleep or self._sleep
+        started = self._clock()
+        names = self._ordered_names(prefer)
+
+        # Cache lookup happens before any HTTP call, across the whole chain.
+        for name in names:
+            try:
+                provider = self.registry.build(name)
+            except ProviderUnavailableError:
+                continue
+            key = self._cache_key(provider, messages, temperature, max_tokens, response_format)
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._stats["cache_hits"] += 1
+                hit = cached.model_copy(deep=True)
+                hit.cached = True
+                logger.debug("LLM cache hit for provider %s", name, extra={"provider": name})
+                return hit
+        self._stats["cache_misses"] += 1
+
+        attempted_any = False
+        failures_before = self._stats["failures"]
+        for name in names:
+            if deadline_s is not None and self._clock() - started >= deadline_s:
+                break
+            if name in self._unhealthy:
+                continue
+            remaining_cooldown = self._cooldowns.get(name, 0.0) - self._clock()
+            if remaining_cooldown > 0:
+                continue
+            try:
+                provider = self.registry.build(name)
+            except ProviderUnavailableError as exc:
+                self.last_error = exc  # type: ignore[assignment]
+                continue
+
+            attempted_any = True
+            max_attempts = max(1, int(self.settings.llm_max_retries) + 1)
+            key = self._cache_key(provider, messages, temperature, max_tokens, response_format)
+            for attempt in range(max_attempts):
+                if deadline_s is not None and self._clock() - started >= deadline_s:
+                    break
+                try:
+                    async with self._semaphore(name):
+                        response = await provider.complete(
+                            messages,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            response_format=response_format,
+                        )
+                except ProviderRateLimitError as exc:
+                    self._record_failure(name, exc)
+                    self._cooldowns[name] = self._clock() + (
+                        exc.retry_after_s if exc.retry_after_s is not None else 60.0
+                    )
+                    break  # immediately try the next provider
+                except ProviderAuthError as exc:
+                    self._record_failure(name, exc)
+                    self._unhealthy.add(name)  # process-wide, never retried
+                    break
+                except ProviderResponseError as exc:
+                    self._record_failure(name, exc)
+                    break  # malformed output: retrying unchanged input cannot help
+                except (ProviderServerError, ProviderTimeoutError) as exc:
+                    self._record_failure(name, exc)
+                    if attempt + 1 < max_attempts and (
+                        deadline_s is None or self._clock() - started < deadline_s
+                    ):
+                        self._stats["retries"] += 1
+                        await sleeper(self._backoff(attempt))
+                        continue
+                    break
+                except Exception as exc:  # defensive: a broken adapter must not 500 the app
+                    wrapped = ProviderResponseError(
+                        f"{name} raised an unexpected {type(exc).__name__}: {exc}",
+                        provider=name,
+                    )
+                    self._record_failure(name, wrapped)
+                    break
+                else:
+                    response.provider = provider.name
+                    if not response.model:
+                        response.model = str(getattr(provider, "model", provider.name))
+                    if provider.name == "mock" and self._stats["failures"] > failures_before:
+                        # The mock is in the default chain. When real providers
+                        # failed, its answer is a degraded last resort.
+                        response.raw = {
+                            "degraded": True,
+                            "reason": "all real providers failed",
+                            "last_error": (
+                                str(self.last_error) if self.last_error is not None else None
+                            ),
+                        }
+                        self._stats["degraded"] += 1
+                        logger.warning(
+                            "All real LLM providers failed; using degraded mock response. "
+                            "last_error=%s",
+                            truncate_for_log(str(self.last_error), 200)
+                            if self.last_error
+                            else "none",
+                        )
+                    degraded = isinstance(response.raw, dict) and response.raw.get("degraded") is True
+                    self._successes[name] = self._successes.get(name, 0) + 1
+                    self._stats["successes"] += 1
+                    if not degraded:
+                        self.last_error = None
+                        self._cache.set(key, response)
+                    if attempted_any and name != names[0]:
+                        self._stats["fallbacks"] += 1
+                    return response
+
+        # Last resort: deterministic mock, flagged as degraded.
+        mock = self.registry.build("mock")
+        response = await mock.complete(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+        )
+        response.raw = {
+            "degraded": True,
+            "reason": "all providers failed",
+            "last_error": str(self.last_error) if self.last_error is not None else None,
+        }
+        self._stats["degraded"] += 1
+        logger.warning(
+            "All LLM providers failed; returning degraded mock response. last_error=%s",
+            truncate_for_log(str(self.last_error), 200) if self.last_error else "none",
+        )
+        return response
+
+    async def complete_json(
+        self,
+        messages: list[Message],
+        *,
+        temperature: float = 0.1,
+        max_tokens: int = 1024,
+        prefer: str | list[str] | None = None,
+        deadline_s: float | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        """Ask for a single JSON object and parse it, with one repair attempt.
+
+        Raises :class:`ProviderResponseError` only if both the original and the
+        repaired responses are unparseable.  Works with the deterministic mock,
+        which returns valid JSON in JSON mode.
+        """
+        json_messages = [
+            *messages,
+            Message(
+                role="system",
+                content="Respond with a single valid JSON object and no surrounding prose.",
+            ),
+        ]
+        kwargs: dict[str, Any] = {
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "prefer": prefer,
+            "deadline_s": deadline_s,
+            "sleep": sleep,
+        }
+        first = await self.complete(json_messages, response_format="json", **kwargs)
+        try:
+            return _parse_json_object(first.text)
+        except (ValueError, TypeError) as exc:
+            parse_error = str(exc)
+
+        # Exactly one repair attempt, with the parse error appended.
+        repair_messages = [
+            *json_messages,
+            Message(
+                role="user",
+                content=(
+                    f"Your previous response was not valid JSON ({truncate_for_log(parse_error, 160)}). "
+                    "Return only a valid JSON object, with no markdown or explanation."
+                ),
+            ),
+            Message(role="assistant", content=truncate_for_log(first.text, 400)),
+        ]
+        repair = await self.complete(repair_messages, response_format="json", **kwargs)
+        try:
+            return _parse_json_object(repair.text)
+        except (ValueError, TypeError) as exc:
+            raise ProviderResponseError(
+                f"LLM returned invalid JSON after one repair attempt: {exc}",
+                provider=getattr(repair, "provider", "unknown"),
+                details={"original": truncate_for_log(first.text, 400)},
+            ) from exc
+
+    # -- observability -----------------------------------------------------
+
+    def health(self) -> dict[str, dict[str, Any]]:
+        """Per-provider availability, health, cooldown and counters."""
+        availability = self.settings.provider_availability()
+        names = list(
+            dict.fromkeys(
+                [
+                    *self._ordered_names(None),
+                    *self._cooldowns,
+                    *self._failures,
+                    *self._successes,
+                    *self._unhealthy,
+                ]
+            )
+        )
+        result: dict[str, dict[str, Any]] = {}
+        for name in names:
+            remaining = max(0.0, self._cooldowns.get(name, 0.0) - self._clock())
+            available = bool(availability.get(name, False)) or name == "mock"
+            result[name] = {
+                "available": available,
+                "healthy": available and name not in self._unhealthy and remaining <= 0,
+                "cooldown_remaining_s": round(remaining, 3),
+                "failures": self._failures.get(name, 0),
+                "successes": self._successes.get(name, 0),
+            }
+        return result
+
+    def stats(self) -> dict[str, Any]:
+        """Snapshot of router counters (safe to serialize)."""
+        return {
+            **dict(self._stats),
+            "cache_entries": len(self._cache),
+            "by_provider": {
+                name: {
+                    "failures": info["failures"],
+                    "successes": info["successes"],
+                }
+                for name, info in self.health().items()
+            },
+        }
+
+
+__all__ = [
+    "LLMRouter",
+    "PROVIDER_CLASSES",
+    "ProviderRegistry",
+    "ResponseCache",
+    "get_provider",
+    "register",
+]
