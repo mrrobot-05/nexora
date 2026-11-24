@@ -1,7 +1,228 @@
-"""SQLite connection and schema management.
+"""SQLite connection management and schema migrations.
 
-Contract: async get_db() context manager, init_db() creating documents, chunks,
-queries and eval_runs tables, WAL mode, foreign keys on. Path from
-settings.db_path. No ORM — parameterized SQL only.
+Only the standard library :mod:`sqlite3` is used.  All writes go through
+parameterized statements (see :mod:`nexora.storage.repository`); this module owns
+DDL, foreign key / WAL setup, the optional FTS5 index and the ``Database``
+connection wrapper.
 """
-# TODO(stage-3): implement SQLite schema and connection lifecycle.
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from nexora.core.errors import NexoraError
+
+SCHEMA_VERSION = 1
+
+# Every statement must be idempotent: init_db() may be called on every startup.
+MIGRATIONS: list[str] = [
+    """
+    CREATE TABLE IF NOT EXISTS documents (
+        doc_id       TEXT PRIMARY KEY,
+        filename     TEXT NOT NULL,
+        sha256       TEXT NOT NULL UNIQUE,
+        mime         TEXT NOT NULL,
+        size_bytes   INTEGER NOT NULL DEFAULT 0,
+        pages        INTEGER NOT NULL DEFAULT 0,
+        chunk_count  INTEGER NOT NULL DEFAULT 0,
+        status       TEXT NOT NULL DEFAULT 'pending',
+        error        TEXT,
+        tags         TEXT NOT NULL DEFAULT '[]',
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL,
+        indexed_at   TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chunks (
+        chunk_id     TEXT PRIMARY KEY,
+        doc_id       TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+        chunk_index  INTEGER NOT NULL,
+        page         INTEGER,
+        section      TEXT,
+        text         TEXT NOT NULL,
+        token_count  INTEGER NOT NULL DEFAULT 0,
+        metadata     TEXT NOT NULL DEFAULT '{}',
+        UNIQUE(doc_id, chunk_index)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS query_traces (
+        trace_id        TEXT PRIMARY KEY,
+        query           TEXT NOT NULL,
+        answer          TEXT,
+        abstained       INTEGER NOT NULL DEFAULT 0,
+        confidence      REAL NOT NULL DEFAULT 0,
+        latency_ms      REAL NOT NULL DEFAULT 0,
+        provider        TEXT,
+        model           TEXT,
+        retrieved_count INTEGER NOT NULL DEFAULT 0,
+        validation      TEXT NOT NULL DEFAULT '{}',
+        graph_trace     TEXT NOT NULL DEFAULT '{}',
+        created_at      TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS eval_runs (
+        run_id      TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        dataset     TEXT,
+        config      TEXT NOT NULL DEFAULT '{}',
+        metrics     TEXT NOT NULL DEFAULT '{}',
+        per_item    TEXT NOT NULL DEFAULT '[]',
+        created_at  TEXT NOT NULL,
+        duration_ms REAL NOT NULL DEFAULT 0
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status)",
+    "CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id)",
+    "CREATE INDEX IF NOT EXISTS idx_query_traces_created_at ON query_traces(created_at)",
+]
+
+_FTS_DDL: tuple[str, ...] = (
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+        chunk_id UNINDEXED,
+        doc_id UNINDEXED,
+        text,
+        tokenize='unicode61'
+    )
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS chunks_fts_ai AFTER INSERT ON chunks BEGIN
+        INSERT INTO chunks_fts(chunk_id, doc_id, text)
+        VALUES (new.chunk_id, new.doc_id, new.text);
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS chunks_fts_ad AFTER DELETE ON chunks BEGIN
+        DELETE FROM chunks_fts WHERE chunk_id = old.chunk_id;
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS chunks_fts_au AFTER UPDATE ON chunks BEGIN
+        DELETE FROM chunks_fts WHERE chunk_id = old.chunk_id;
+        INSERT INTO chunks_fts(chunk_id, doc_id, text)
+        VALUES (new.chunk_id, new.doc_id, new.text);
+    END
+    """,
+)
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    """Open a configured connection; the caller owns and must close it."""
+
+    target = Path(path)
+    conn = sqlite3.connect(
+        str(target),
+        timeout=5.0,
+        check_same_thread=False,
+        isolation_level=None,  # explicit transactions via Database.transaction()
+    )
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error as exc:
+        conn.close()
+        raise NexoraError(
+            "failed to configure the SQLite connection",
+            code="storage_error",
+            details={"error": str(exc)},
+        ) from exc
+    return conn
+
+
+def _create_fts(conn: sqlite3.Connection) -> bool:
+    """Create the FTS5 index and sync triggers; return False if unavailable."""
+
+    try:
+        for statement in _FTS_DDL:
+            conn.execute(statement)
+    except sqlite3.OperationalError:
+        # FTS5 is an optional SQLite compile-time module.  The rest of the
+        # schema and all repository operations must still work without it.
+        return False
+    return True
+
+
+class Database:
+    """A small, explicit connection wrapper with transaction support."""
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self._conn: sqlite3.Connection | None = None
+        self.fts_enabled = False
+        self._initialize()
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """Return the live connection (opening it lazily if needed)."""
+
+        if self._conn is None:
+            self._conn = connect(self.path)
+        return self._conn
+
+    # Readable alias used by repository code.
+    conn = connection
+
+    def _initialize(self) -> None:
+        conn = self.connection
+        try:
+            for statement in MIGRATIONS:
+                conn.execute(statement)
+            self.fts_enabled = _create_fts(conn)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except sqlite3.Error as exc:
+            raise NexoraError(
+                "failed to initialize the SQLite database",
+                code="storage_error",
+                details={"error": str(exc)},
+            ) from exc
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Yield the connection inside a transaction; rollback on any error.
+
+        Nested calls simply yield the connection: the outermost transaction owns
+        commit/rollback.  This keeps repository methods independently callable
+        and composable.
+        """
+
+        conn = self.connection
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
+
+    def close(self) -> None:
+        """Close the connection; subsequent calls transparently reopen it."""
+
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self) -> Database:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+
+def init_db(path: Path | str) -> Database:
+    """Create parent directories, apply migrations and return a wrapped DB."""
+
+    db_path = Path(path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return Database(db_path)

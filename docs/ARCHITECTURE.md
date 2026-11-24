@@ -106,11 +106,15 @@ Lower layers never import higher layers. Higher layers may import any lower laye
 ## 3. Exact data contracts
 
 These are the **exact** Pydantic models and TypedDict that must exist. Field names and
-types are frozen; add fields only via an ADR. `api/schemas.py` owns the Pydantic models;
-`graph/state.py` owns `GraphState` and may re-export the models it needs.
+types are frozen; add fields only via an ADR. The canonical definitions live in
+`src/nexora/models.py` (including `GraphState` and the ingestion-side models
+`PageContent` / `LoadedDocument` documented below). `src/nexora/api/schemas.py`
+explicitly re-exports these names and is where any API-only schema (one used only by
+an endpoint and not part of the frozen domain contract) is defined;
+`graph/state.py` may re-export the models it needs from `nexora.models`.
 
 ```python
-# src/nexora/api/schemas.py  (authoritative)
+# src/nexora/models.py  (authoritative)
 from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
@@ -215,12 +219,40 @@ class QueryResponse(BaseModel):
     latency_ms: float = 0.0
 ```
 
+Ingestion-side models (also in `src/nexora/models.py`, documenting the loader →
+chunker hand-off):
+
 ```python
-# src/nexora/graph/state.py  (LangGraph state contract)
+class PageContent(BaseModel):
+    """One logical page (paged formats) or one section (flat formats)."""
+    page: int | None          # 1-based for PDFs; None for TXT/MD/HTML/DOCX
+    text: str                 # normalized, untrusted text
+    section: str | None = None  # heading active on this page/section
+
+
+class LoadedDocument(BaseModel):
+    """A normalized extraction result produced by a loader."""
+    filename: str
+    mime: str
+    pages: list[PageContent]
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def text(self) -> str:
+        """All page texts joined with blank lines."""
+```
+
+All models use `model_config = ConfigDict(frozen=False, extra="ignore")` and
+`DocumentStatus = Literal["pending", "processing", "ready", "failed"]`.
+`Chunk` has **no** embedding field: vectors live in the indexing layer, keyed by
+`chunk_id`.
+
+```python
+# src/nexora/models.py  (LangGraph state contract; re-exported by graph/state.py)
 from __future__ import annotations
 from typing import Any, TypedDict
 
-from nexora.api.schemas import (
+from nexora.models import (
     AnswerPayload, Citation, Chunk, DocumentMeta, QueryRequest,
     RetrievedChunk, ValidationResult,
 )

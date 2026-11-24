@@ -30,6 +30,20 @@ def tmp_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def repo(tmp_path: Path):
+    """A Repository backed by an isolated on-disk SQLite database."""
+
+    from nexora.storage.db import init_db
+    from nexora.storage.repository import Repository
+
+    database = init_db(tmp_path / "nexora-test.db")
+    try:
+        yield Repository(database)
+    finally:
+        database.close()
+
+
+@pytest.fixture
 def sample_txt_file(tmp_path: Path) -> Path:
     path = tmp_path / "sample.txt"
     path.write_text(
