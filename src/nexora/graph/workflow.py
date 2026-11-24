@@ -65,6 +65,61 @@ def route_after_grade(state: GraphState) -> str:
     return "abstain"
 
 
+def _trace_model(metrics: Any) -> str | None:
+    """Best-effort model name from the LLM span details in ``state['metrics']``."""
+    if not isinstance(metrics, dict):
+        return None
+    for node in ("generate", "validate_citations", "repair", "parse_query"):
+        detail = metrics.get(node)
+        if isinstance(detail, dict) and detail.get("model"):
+            return str(detail["model"])
+    return None
+
+
+def _compact_trace_chunk(chunk: Any) -> dict[str, Any]:
+    """Drop chunk text; keep the provenance and scores useful in a trace view."""
+
+    def field(name: str) -> Any:
+        if isinstance(chunk, dict):
+            return chunk.get(name)
+        return getattr(chunk, name, None)
+
+    return {
+        "chunk_id": field("chunk_id"),
+        "doc_id": field("doc_id"),
+        "filename": field("filename"),
+        "page": field("page"),
+        "section": field("section"),
+        "score": field("score"),
+        "dense_score": field("dense_score"),
+        "sparse_score": field("sparse_score"),
+    }
+
+
+def _retrieval_trace(final_state: dict[str, Any], metrics: dict[str, Any]) -> dict[str, Any]:
+    """Additive retrieval diagnostics for evaluation and the UI trace view.
+
+    Deliberately lives under its own top-level ``retrieval`` key: the API and UI
+    consume ``graph_trace['spans']``/``graph_trace['metrics']`` as a node→span
+    mapping and must keep seeing exactly the shapes they expect.
+    """
+    retrieved = list(final_state.get("retrieved") or [])
+    dense = list(final_state.get("dense_candidates") or [])
+    sparse = list(final_state.get("sparse_candidates") or [])
+    scores = final_state.get("relevance_scores") or {}
+    return {
+        "retrieved_chunk_ids": [_compact_trace_chunk(c)["chunk_id"] for c in retrieved],
+        "retrieved": [_compact_trace_chunk(c) for c in retrieved[:10]],
+        "dense_chunk_ids": [_compact_trace_chunk(c)["chunk_id"] for c in dense],
+        "sparse_chunk_ids": [_compact_trace_chunk(c)["chunk_id"] for c in sparse],
+        "relevance_scores": dict(scores) if isinstance(scores, dict) else {},
+        "rewritten_queries": list(final_state.get("rewritten_queries") or []),
+        "evidence_sufficient": _evidence_sufficient(final_state),
+        "provider": final_state.get("provider"),
+        "model": _trace_model(metrics),
+    }
+
+
 def route_after_validation(state: GraphState) -> str:
     """Route citation repair, terminal abstention or finalization."""
     if _injection_detected(state):
@@ -201,7 +256,11 @@ class NexoraGraph:
         trace_data["query"] = request.query
         trace_data["provider"] = final_state.get("provider")
         trace_data["abstained"] = response.abstained
-        self.trace_store.save(recorder)
+        retrieval = _retrieval_trace(final_state, metrics)
+        trace_data["retrieval"] = retrieval
+        # TraceStore also accepts a mapping, so the JSON trace file carries the
+        # ranking too (the runner can read either the file or the SQLite trace).
+        self.trace_store.save(trace_data)
         if self.repo is not None:
             # Persistence must never fail a query.
             with suppress(Exception):
@@ -213,6 +272,7 @@ class NexoraGraph:
                         "rewritten_queries": final_state.get("rewritten_queries", []),
                         "retrieved_count": len(final_state.get("retrieved") or []),
                         "provider": final_state.get("provider"),
+                        "retrieval": retrieval,
                     },
                     provider=final_state.get("provider"),
                 )

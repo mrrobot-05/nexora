@@ -247,6 +247,37 @@ def test_retrieved_from_trace_extractors() -> None:
     assert _retrieved_from_trace({"graph_trace": {"citations": [{"chunk_id": "c"}]}}) is None
 
 
+@pytest.mark.asyncio
+async def test_runner_reads_graph_retrieval_envelope(tmp_path: Path) -> None:
+    """The graph's new ``retrieval`` envelope is the authoritative ranking."""
+    case = _case()
+    response = _response(1)
+    ranking = ["a", "b", "c", "d"]  # full ranking, beyond the compact top-10 preview
+    traces = {
+        response.trace_id: {
+            "graph_trace": {
+                "retrieval": {
+                    "retrieved_chunk_ids": ranking,
+                    "retrieved": [{"chunk_id": chunk_id} for chunk_id in ranking[:10]],
+                }
+            }
+        }
+    }
+    runner = EvaluationRunner(
+        FakeGraph({case.query: response}),
+        FakeRepo(traces),
+        _settings(tmp_path),
+        reports_dir=tmp_path / "reports",
+    )
+    report = await runner.run([case])
+    assert report.per_item[0]["retrieved_chunk_ids"] == ranking
+    assert report.metrics["recall@k"] == 1.0
+    assert report.metrics["mrr"] == 0.5
+    assert report.metrics["ndcg@k"] is not None
+    assert report.metrics["n_recall@k"] == report.metrics["n_mrr"] == 1
+    assert report.config["retrieval_metrics_available"] == 1
+
+
 def test_runner_rejects_unsupported_concurrency(tmp_path: Path) -> None:
     with pytest.raises(Exception, match="concurrency"):
         EvaluationRunner(FakeGraph({}), FakeRepo(), _settings(tmp_path), concurrency=3)
@@ -293,6 +324,59 @@ async def test_integration_real_graph_hash_embedder_mock_provider(tmp_path: Path
         assert any(report.metrics[name] is not None for name in metrics.METRIC_NAMES), (
             "no metric could be computed"
         )
+    finally:
+        await graph.aclose()
+        database.close()
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_real_graph_yields_retrieval_metrics_for_ten_cases(tmp_path: Path) -> None:
+    """Regression: trace persistence must make the three ranking metrics real."""
+    for module in ("fitz", "docx", "bs4", "chromadb"):
+        pytest.importorskip(module, reason=f"{module} is not installed")
+    import sys
+
+    scripts = str(ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from build_golden import ingest_corpus
+
+    from nexora.graph.workflow import build_graph
+    from nexora.storage.db import init_db
+    from nexora.storage.repository import Repository
+
+    data_dir = tmp_path / "data"
+    ingest_corpus(data_dir)
+    settings = Settings(
+        data_dir=data_dir,
+        embedding_backend="hash",
+        llm_primary="mock",
+        llm_fallback=["mock"],
+    )
+    database = init_db(settings.db_path)
+    graph = build_graph(settings, Repository(database))
+    try:
+        runner = EvaluationRunner(graph, Repository(database), settings, reports_dir=tmp_path / "reports")
+        report = await runner.run(load_dataset(GOLDEN)[:10], persist=False)
+        for name in ("recall@k", "mrr", "ndcg@k"):
+            assert report.metrics[name] is not None, f"{name} is unavailable"
+            assert report.metrics[f"n_{name}"] == 10
+        assert report.config["retrieval_metrics_available"] == 10
+        stored = Repository(database).list_traces(limit=1)[0]
+        retrieval = stored["graph_trace"]["retrieval"]
+        assert retrieval["retrieved_chunk_ids"]
+        assert len(retrieval["retrieved"]) <= 10
+        for field in (
+            "dense_chunk_ids",
+            "sparse_chunk_ids",
+            "relevance_scores",
+            "rewritten_queries",
+            "evidence_sufficient",
+            "provider",
+            "model",
+        ):
+            assert field in retrieval
     finally:
         await graph.aclose()
         database.close()

@@ -122,16 +122,15 @@ quotas and sequential execution keeps ordering and latency comparisons stable.
 
 ## 4. Measured baseline (this session)
 
-Command: `scripts/run_eval.py --provider mock --limit 48 --name baseline-mock`
-on a freshly seeded temp-style data dir, offline hash embedder, mock provider,
-48/48 cases, 0 case errors. Run id
-`eval_20261124T143322128592Z_3bb35476`, duration 2307.4295 ms.
+Command: `scripts/run_eval.py --provider mock --limit 48`, offline hash
+embedder, mock provider, 48/48 cases, 0 case errors. Run id
+`eval_20261124T145837002933Z_cb14393d`, duration 2426.7545 ms.
 
 | Metric | Value | n |
 | --- | ---: | ---: |
-| recall@k | *unavailable* | 0 |
-| mrr | *unavailable* | 0 |
-| ndcg@k | *unavailable* | 0 |
+| recall@k (fixed k=6) | 0.9045 | 48 |
+| mrr | 0.6431 | 48 |
+| ndcg@k (fixed k=6) | 0.7026 | 48 |
 | citation_precision | 0.3226 | 31 |
 | citation_recall | 0.5625 | 48 |
 | faithfulness | 0.8021 | 48 |
@@ -139,9 +138,10 @@ on a freshly seeded temp-style data dir, offline hash embedder, mock provider,
 | abstention_correct / abstention_accuracy | 0.6458 | 48 |
 | answer_contains_expected | 0.2500 | 48 |
 
-Counts: 31 answered, 17 abstained, 0 errors; latency p50 41.9656 ms, p95
-51.6723 ms. Repeating the run reproduced every metric value exactly (latencies
-naturally vary).
+Counts: 31 answered, 17 abstained, 0 errors. The previous baseline had the
+three retrieval metrics unavailable; the trace now persists the ranking, so
+they are populated. See `docs/RESULTS.md` for the full measurement study,
+including the model-free dense/sparse/hybrid ablation.
 
 | Difficulty | Cases | pass | abstained | mean similarity | abstention accuracy |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -155,25 +155,24 @@ retrieved evidence: ...") share few tokens with the human-written golden
 sentences, which is why lexical similarity is low even where the right fact is
 quoted (faithfulness 0.8021).
 
-### Why the retrieval metrics are unavailable
+### Why the retrieval metrics are now available
 
-`QueryResponse` deliberately carries no retrieved chunk list. The runner reads
-`repo.get_trace(response.trace_id)` and the graph's in-memory trace payload.
-Inspection of `graph/workflow.py::NexoraGraph.answer` and
-`storage/repository.py::save_trace` shows the persisted `graph_trace` contains
-only `retrieved_count`, `rewritten_queries`, `metrics`, spans and provider —
-**not the ordered `retrieved` chunks**. Trace spans record timings, not chunk
-ids. Consequently there is no ranking to score: the runner reports `recall@k`,
-`mrr` and `ndcg@k` as `None` with `n_* = 0`, rather than inventing ids from
-`retrieved_count` or from the citation subset.
+`QueryResponse` still deliberately carries no retrieved chunk list; the runner
+reads `repo.get_trace(response.trace_id)` and the graph's in-memory trace store.
+`graph/workflow.py::NexoraGraph.answer` now adds an additive
+`graph_trace['retrieval']` envelope containing `retrieved_chunk_ids` (the full
+final ranking), a compact top-10 `retrieved` preview, dense/sparse candidate
+ids, relevance scores, rewrites, `evidence_sufficient`, provider and model. The
+JSON trace file carries the same envelope. The API's node→span `graph` map is
+untouched.
 
-The runner *will* use a ranking whenever a trace provides one (`retrieved`,
-`retrieved_chunks`, `retrieved_chunk_ids`, or a span attribute with
-`chunk_ids`); tests cover that path. Citations are never promoted to a
-ranking: they are a validated subset and would inflate recall. Fixing the
-underlying limitation means persisting `final_state["retrieved"]` chunk ids in
-`graph_trace` (owned by the graph stage, out of scope here); the runner needs no
-change once that field appears.
+The runner prefers `retrieval['retrieved_chunk_ids']`, and still understands
+older traces with `retrieved`, `retrieved_chunks`, `retrieved_chunk_ids` or a
+span attribute with `chunk_ids`; tests cover both paths. Citations are never
+promoted to a ranking: they are a validated subset and would inflate recall.
+Traces that genuinely lack a ranking (e.g. a stub graph in a unit test) still
+yield `None` with `n_* = 0` rather than invented ids. See `docs/RESULTS.md` for
+the measured retrieval study.
 
 ---
 
@@ -195,12 +194,23 @@ change once that field appears.
   chunker change**; otherwise retrieval scores would compare unrelated ids.
   Ingestion for evaluation must use `build_golden.ingest_corpus()` so doc ids
   stay `doc_sample_<hash>`.
+* **Retrieval metrics are now real.** The graph persists the final ordered
+  ranking in `graph_trace['retrieval']`, so `recall@k` / `mrr` / `ndcg@k` have
+  `n = 48` on a full golden run; they are no longer `None`. They still describe
+  *ranking*, not correctness of the generated answer. The measured comparison
+  of dense / sparse / hybrid retrieval (real BGE and hash backends) is in
+  `docs/RESULTS.md`.
 * With the default `--fail-metric recall@k --fail-under 0.0`, an unavailable
   metric is treated as "gate not configured" and the CLI exits 0 with a
   warning. With `--fail-under > 0`, an unavailable metric is a failure: a
-  missing measurement cannot satisfy a threshold.
+  missing measurement cannot satisfy a threshold. Now that the metric usually
+  resolves, the default gate checks the measured value; a stale trace without
+  a ranking still cannot satisfy a positive threshold.
 * `--seed-demo` only seeds a clean repository (the ingestion service dedupes by
   SHA-256); it is a no-op with an explanatory note on an already-populated DB.
+* The mock-provider end-to-end numbers validate the harness and trace plumbing,
+  **not answer quality**. A real answer-quality baseline needs the user's own
+  free Gemini/OpenRouter key; see `docs/RESULTS.md` for the exact command.
 
 ---
 

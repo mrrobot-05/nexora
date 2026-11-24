@@ -5,13 +5,11 @@ The runner executes each case through the *real* ``NexoraGraph.answer`` pipeline
 :mod:`nexora.evaluation.metrics` and produces a persisted :class:`EvalReport`.
 
 Retrieval ranking ids are read from the persisted trace, never from the
-``QueryResponse`` (which intentionally exposes only citations).  The current
-graph persists ``retrieved_count`` but not the ordered ``retrieved`` chunks, so
-with the unmodified graph the three ranking metrics are honestly ``None``; see
-``docs/EVALUATION.md``.  A trace that does carry ``retrieved`` /
-``retrieved_chunk_ids`` (a fake in tests, or a future graph version) is used
-directly.  Citations are **not** treated as the retrieved ranking: they are a
-filtered subset and would inflate recall.
+``QueryResponse`` (which intentionally exposes only citations).  The graph
+persists the final ranking under ``graph_trace['retrieval']['retrieved_chunk_ids']``;
+older traces that carry ``retrieved`` / ``retrieved_chunk_ids`` at another level
+are still understood.  Citations are **not** treated as the retrieved ranking:
+they are a filtered subset and would inflate recall.
 """
 
 from __future__ import annotations
@@ -45,6 +43,7 @@ _RETRIEVAL_KEYS = (
     "retrieved_chunk_ids",
     "retrieval_chunk_ids",
     "top_chunk_ids",
+    "retrieval",  # graph_trace['retrieval'] diagnostic envelope
 )
 
 
@@ -109,6 +108,14 @@ def _retrieved_from_trace(trace: Any) -> list[str] | None:
     graph = graph if isinstance(graph, Mapping) else {}
     raw_metrics = graph.get("metrics") or trace.get("metrics") or {}
     metrics_map = raw_metrics if isinstance(raw_metrics, Mapping) else {}
+    # Prefer the complete final ranking in the graph's retrieval envelope over
+    # the compact top-10 ``retrieved`` preview in the same object.
+    for source in (graph, trace):
+        envelope = source.get("retrieval")
+        if isinstance(envelope, Mapping) and "retrieved_chunk_ids" in envelope:
+            found = _extract_chunk_ids(envelope["retrieved_chunk_ids"])
+            if found is not None:
+                return found
     for source in (trace, graph, metrics_map):
         for key in _RETRIEVAL_KEYS:
             if key in source:
