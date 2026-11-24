@@ -1,0 +1,47 @@
+# Files never sent to the Docker build context.
+# Note: frontend/ is intentionally NOT ignored — the same image builds both
+# services, and compose bind-mounts ./frontend into the ui container at runtime.
+# The Dockerfile copies only src/ and data/ into the image.
+
+# Secrets and local environments (never send keys to the daemon)
+.env
+.env.*
+!.env.example
+.venv
+venv
+
+# Runtime artifacts — recreated inside the container / named volume
+data/uploads/
+data/index/
+data/cache/
+data/traces/
+data/*.db
+data/*.db-*
+reports/
+
+# Python caches and tool state
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# VCS, editors, CI metadata and docs (README is kept for pyproject metadata)
+.git/
+.github/
+.idea/
+.vscode/
+docs/
+tests/
+
+# Markdown except the README, but keep the bundled sample corpus complete
+*.md
+**/*.md
+!README.md
+!data/samples/*.md
+
+# Local helper files
+_uv_freeze.txt
+*.log

@@ -1,38 +1,57 @@
-# Nexora local stack. Stage 1: the API app module is still a stub, so the service
-# starts only once stage 7 implements create_app(). The image builds today.
+# Nexora local stack: API on :8000, Streamlit UI on :8501.
+#
+# UNVERIFIED IN THIS REPOSITORY: the authoring host has no Docker daemon, so
+# neither image was built nor was this compose file run. It is validated only
+# statically (YAML parses; referenced paths, env keys and commands exist).
+#
+# env_file with `required: false` needs Docker Compose >= 2.24. With an older
+# Compose, replace it with `env_file: [.env]` and create an empty `.env` first
+# (e.g. `cp .env.example .env`).
+
+x-build: &build
+  context: .
+  dockerfile: Dockerfile
+
 services:
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: *build
+    image: nexora:local
     container_name: nexora-api
     ports:
       - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
     environment:
       NEXORA_API_HOST: 0.0.0.0
       NEXORA_API_PORT: 8000
       NEXORA_DATA_DIR: /app/data
-      # Provider keys: override via .env or uncomment and fill locally.
-      # NEXORA_GEMINI_API_KEY: ${NEXORA_GEMINI_API_KEY:-}
-      # NEXORA_OPENROUTER_API_KEY: ${NEXORA_OPENROUTER_API_KEY:-}
-      # NEXORA_OPENCODE_API_KEY: ${NEXORA_OPENCODE_API_KEY:-}
-      # NEXORA_NVIDIA_API_KEY: ${NEXORA_NVIDIA_API_KEY:-}
+      # Provider keys are passed through from the host; unset keys stay blank.
+      # Never bake real keys into the image.
+      NEXORA_GEMINI_API_KEY: ${NEXORA_GEMINI_API_KEY:-}
+      NEXORA_OPENROUTER_API_KEY: ${NEXORA_OPENROUTER_API_KEY:-}
+      NEXORA_OPENCODE_API_KEY: ${NEXORA_OPENCODE_API_KEY:-}
+      NEXORA_NVIDIA_API_KEY: ${NEXORA_NVIDIA_API_KEY:-}
     volumes:
       - nexora-data:/app/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 40s
+      start_period: 60s
     restart: unless-stopped
 
   ui:
-    image: python:3.11-slim
+    # Same image as the API; frontend/ is supplied by a read-only bind mount
+    # rather than baked into the image (see .dockerignore).
+    build: *build
+    image: nexora:local
     container_name: nexora-ui
     working_dir: /app
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     ports:
       - "8501:8501"
     environment:
@@ -40,10 +59,7 @@ services:
       NEXORA_API_BASE_URL: http://api:8000
     volumes:
       - ./frontend:/app/frontend:ro
-      - nexora-data:/app/data
-    command: >
-      sh -c "python -m pip install --no-cache-dir streamlit httpx python-dotenv
-      && python -m streamlit run frontend/app.py --server.port 8501 --server.address 0.0.0.0"
+    command: ["streamlit", "run", "frontend/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
     restart: unless-stopped
 
 volumes:

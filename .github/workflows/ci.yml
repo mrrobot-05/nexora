@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Fast lane: ruff only. The full dependency set (torch, sentence-transformers)
+  # is deliberately avoided here so style feedback arrives quickly.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install ruff
+        run: pip install ruff
+      - name: Ruff lint
+        run: ruff check src tests frontend scripts
+      - name: Ruff format check
+        run: ruff format --check src tests frontend scripts
+
+  test:
+    runs-on: ubuntu-latest
+    env:
+      NEXORA_ENVIRONMENT: test
+      NEXORA_EMBEDDING_BACKEND: hash
+      NEXORA_LLM_PRIMARY: mock
+      HF_HUB_DISABLE_TELEMETRY: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Cache uv downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: ${{ runner.os }}-uv-${{ hashFiles('pyproject.toml', 'uv.lock', 'requirements*.txt') }}
+          restore-keys: ${{ runner.os }}-uv-
+      - name: Cache Hugging Face models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: ${{ runner.os }}-hf-${{ hashFiles('requirements.txt') }}
+          restore-keys: ${{ runner.os }}-hf-
+      - name: Install project with dev extras
+        run: uv pip install --system -e ".[dev]"
+      - name: Pytest
+        run: pytest -q --maxfail=1 -p no:cacheprovider
+      - name: Upload reports
+        if: always() && hashFiles('reports/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: reports/
+          if-no-files-found: ignore
+
+  # Optional smoke check: builds the image only, never starts the container.
+  # No Docker daemon is available during the authoring of this file, so the
+  # build itself is unverified locally; CI is where it gets exercised.
+  docker:
+    needs: lint
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (validates the image only; does not run it)
+        run: docker build -t nexora:ci .
