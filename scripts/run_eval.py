@@ -169,6 +169,9 @@ def _print_human(report: Any, report_path: Path, dataset_path: str, fail_metric:
         "citation_recall",
         "faithfulness",
         "answer_similarity",
+        "semantic_similarity",
+        "answer_containment",
+        "numeric_agreement",
         "abstention_accuracy",
         "answer_contains_expected",
     )
