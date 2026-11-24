@@ -114,8 +114,19 @@ invalidates old artifacts instead of silently mixing tokenisations.
 
 Reranking is off by default (`NEXORA_ENABLE_RERANK=false`). When enabled, a
 `CrossEncoderReranker` lazily loads `cross-encoder/ms-marco-MiniLM-L-6-v2`,
-scores `(query, text)` pairs, and reorders fused candidates. Any failure logs a
-warning and leaves RRF order unchanged.
+scores `(query, text)` pairs, and reorders fused candidates. By default it
+scores only the first 20 fused candidates (`NEXORA_RERANK_TOP_N`; `0` means the
+full list) and keeps any unscored tail in RRF order behind the scored head.
+Any failure logs a warning and leaves RRF order unchanged.
+
+Reranking has now been measured with the real cross-encoder on CPU: on the
+48-case golden set it raises hybrid MRR from 0.7658 to 0.8012 and recall@5 from
+0.9010 to 0.9340, at ~0.5–1.5 s of extra CPU latency per query on real text
+(above the interactive 500 ms/query threshold). See
+`RESULTS_RERANK.md` for the full ablation, per-difficulty breakdown, latency
+measurements and the recommendation to keep the default off. The ablation CLI
+wires `--rerank` to `NEXORA_ENABLE_RERANK=true`; `run_eval.py --rerank` does the
+same for end-to-end runs.
 
 ## Public entry point
 

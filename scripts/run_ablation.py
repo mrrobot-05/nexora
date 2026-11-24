@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -50,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--rerank",
         action="store_true",
-        help="also score hybrid+rerank (loads the cross-encoder; may be unavailable offline)",
+        help="also score hybrid+rerank (loads the cross-encoder; needs the model cached)",
     )
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     parser.add_argument(
@@ -157,6 +158,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     temp_dir: Path | None = None
     close: list[Any] = []
+    previous_rerank = os.environ.get("NEXORA_ENABLE_RERANK")
+    # Determine reranking from the flag before settings are built.  When the
+    # flag is absent we force it off so an ambient env value cannot silently
+    # turn the "skipped" row into a real one.
+    os.environ["NEXORA_ENABLE_RERANK"] = "true" if args.rerank else "false"
     try:
         from nexora.config import Settings
         from nexora.evaluation.ablation import RetrievalAblation
@@ -176,7 +182,6 @@ def main(argv: list[str] | None = None) -> int:
         settings = Settings(
             data_dir=data_dir,
             embedding_backend=args.embedding_backend,
-            enable_rerank=bool(args.rerank),
         )
         database = init_db(settings.db_path)
         close.append(database.close)
@@ -220,6 +225,10 @@ def main(argv: list[str] | None = None) -> int:
                 closer()
         if temp_dir is not None:
             shutil.rmtree(temp_dir, ignore_errors=True)
+        if previous_rerank is None:
+            os.environ.pop("NEXORA_ENABLE_RERANK", None)
+        else:
+            os.environ["NEXORA_ENABLE_RERANK"] = previous_rerank
 
 
 if __name__ == "__main__":

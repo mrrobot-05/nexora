@@ -70,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--provider", default=None, help="override NEXORA_LLM_PRIMARY before building the graph"
     )
     parser.add_argument(
+        "--rerank",
+        action="store_true",
+        help="set NEXORA_ENABLE_RERANK=true before building the graph (offline cross-encoder)",
+    )
+    parser.add_argument(
         "--seed-demo",
         action="store_true",
         help="ingest data/samples/ into the real data dir before evaluating",
@@ -231,6 +236,9 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point; returns the process exit code."""
     args = build_parser().parse_args(argv)
     previous_data_dir = os.environ.get("NEXORA_DATA_DIR")
+    previous_rerank = os.environ.get("NEXORA_ENABLE_RERANK")
+    if args.rerank:
+        os.environ["NEXORA_ENABLE_RERANK"] = "true"
     if args.data_dir is not None:
         target = Path(args.data_dir).expanduser()
         if not target.is_absolute():
@@ -337,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
             os.environ.pop("NEXORA_DATA_DIR", None)
         elif args.data_dir is not None:
             os.environ["NEXORA_DATA_DIR"] = previous_data_dir
+        if previous_rerank is None:
+            os.environ.pop("NEXORA_ENABLE_RERANK", None)
+        else:
+            os.environ["NEXORA_ENABLE_RERANK"] = previous_rerank
 
 
 if __name__ == "__main__":
