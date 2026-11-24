@@ -164,3 +164,36 @@ $env:NEXORA_GEMINI_API_KEY='<your free key>'
 For OpenRouter, set `NEXORA_OPENROUTER_API_KEY` and use
 `--provider openrouter` instead. The ablation above is model-independent and
 does not require any key.
+
+---
+
+## Appendix: real-provider validation
+
+No real-provider key was present in this development environment. Credential
+name probe (names only — no values printed): `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+`OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `OPENCODE_API_KEY` and the `NEXORA_`-prefixed
+equivalents were all **NO**; no `.env` file exists. No real provider call was
+therefore made and no answer-quality baseline is claimed here. The mock-provider
+run above validates **plumbing only** (trace persistence, metric extraction,
+aggregation and report persistence), not answer quality.
+
+Code-level check (no network, fake key used only in an inline command and never
+written to `.env` or any committed file): all four adapters import and construct
+from `Settings` with a placeholder key —
+`GeminiProvider`, `OpenRouterProvider`, `OpenCodeProvider`, `NvidiaProvider`
+(and `MockProvider`).
+
+A reviewer with a key should produce the real baseline with, from the repo root:
+
+```powershell
+$env:PYTHONPATH='src'
+$env:NEXORA_GEMINI_API_KEY='<your free key>'
+$env:NEXORA_EMBEDDING_BACKEND='sentence_transformers'   # real BGE; cached locally
+$env:NEXORA_DATA_DIR='<temp data dir>'
+.\.venv\Scripts\python.exe scripts/run_eval.py --provider gemini --limit 8 --name real-smoke-gemini
+```
+
+Equivalent for other providers: set `NEXORA_OPENROUTER_API_KEY`,
+`NEXORA_NVIDIA_API_KEY` or `NEXORA_OPENCODE_API_KEY` and pass
+`--provider openrouter|nvidia|opencode`. `scripts/run_eval.py` seeds the sample
+corpus into the temp data dir automatically when it is empty.

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -35,6 +36,10 @@ from .dataset import GoldenCase, filter_cases, load_dataset
 #: Supported concurrency values.  One is the default: free-tier providers have
 #: tight rate limits and sequential runs keep ordering and timings comparable.
 SUPPORTED_CONCURRENCY = (1, 2, 4)
+
+#: Caller-supplied run ids are also used as JSON report file names, so they must
+#: stay short, filesystem-safe and free of path separators.
+RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 
 #: Trace keys known to hold the *ordered retrieved ranking* (not citations).
 _RETRIEVAL_KEYS = (
@@ -263,6 +268,7 @@ class EvaluationRunner:
         persist: bool = True,
         on_progress: Any = None,
         concurrency: int | None = None,
+        run_id: str | None = None,
     ) -> EvalReport:
         """Evaluate *cases* and return an :class:`EvalReport`.
 
@@ -274,13 +280,22 @@ class EvaluationRunner:
         The report is persisted once via ``repo.save_eval_run(...)`` when
         *persist* is true, and always written to
         ``reports/eval_<timestamp>.json`` (the path is available afterwards as
-        ``runner.last_report_path``).
+        ``runner.last_report_path``).  When *run_id* is supplied it must match
+        :data:`RUN_ID_PATTERN` and is used verbatim for the report, the
+        persisted row and the JSON file name; omitted, the generated id and
+        file naming are unchanged.
         """
         limit = self.concurrency if concurrency is None else concurrency
         if limit not in SUPPORTED_CONCURRENCY:
             raise EvaluationError(
                 f"concurrency must be one of {SUPPORTED_CONCURRENCY}, got {limit!r}",
                 details={"concurrency": limit},
+            )
+        if run_id is not None and not RUN_ID_PATTERN.fullmatch(run_id):
+            raise EvaluationError(
+                f"invalid run_id {run_id!r}: expected 1-80 characters from "
+                "[A-Za-z0-9._-]",
+                details={"run_id": run_id},
             )
         cases = list(cases)
         semaphore = asyncio.Semaphore(limit)
@@ -312,8 +327,13 @@ class EvaluationRunner:
                 ),
             }
         )
+        resolved_run_id = (
+            run_id
+            if run_id is not None
+            else f"eval_{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}_{uuid4().hex[:8]}"
+        )
         report = EvalReport(
-            run_id=f"eval_{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}_{uuid4().hex[:8]}",
+            run_id=resolved_run_id,
             name=name or "golden",
             dataset=str(self.dataset_path) if self.dataset_path else None,
             cases=len(cases),
@@ -339,9 +359,13 @@ class EvaluationRunner:
                     duration_ms=report.duration_ms,
                 )
 
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        if run_id is None:
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+            filename = f"eval_{stamp}.json"
+        else:
+            filename = f"{resolved_run_id}.json"
         self.reports_dir.mkdir(parents=True, exist_ok=True)
-        path = self.reports_dir / f"eval_{stamp}.json"
+        path = self.reports_dir / filename
         path.write_text(
             json.dumps(report.model_dump(mode="json"), ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -361,8 +385,12 @@ class EvaluationRunner:
         difficulties: Sequence[str] | None = None,
         limit: int | None = None,
         ids: Sequence[str] | None = None,
+        run_id: str | None = None,
     ) -> EvalReport:
-        """Load, filter and evaluate a golden JSONL file in one call."""
+        """Load, filter and evaluate a golden JSONL file in one call.
+
+        *run_id* is forwarded unchanged to :meth:`run` (and validated there).
+        """
         cases = filter_cases(
             load_dataset(path),
             tags=tags,
@@ -377,7 +405,8 @@ class EvaluationRunner:
             persist=persist,
             on_progress=on_progress,
             concurrency=concurrency,
+            run_id=run_id,
         )
 
 
-__all__ = ["SUPPORTED_CONCURRENCY", "EvalReport", "EvaluationRunner"]
+__all__ = ["RUN_ID_PATTERN", "SUPPORTED_CONCURRENCY", "EvalReport", "EvaluationRunner"]

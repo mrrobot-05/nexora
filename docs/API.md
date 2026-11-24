@@ -25,11 +25,17 @@ Run locally: `uvicorn nexora.api.app:app --port 8000`.
 | `GET` | `/api/v1/traces/{trace_id}` | — | `TraceDetail` (200) | 404 |
 | `GET` | `/api/v1/system/info` | — | `SystemInfoResponse` (200) | — |
 | `GET` | `/api/v1/system/stats` | — | `SystemStatsResponse` (200) | — |
+| `POST` | `/api/v1/evaluation/run` | `EvalRunRequest` JSON (all fields optional) | `EvalStartResponse` (**202**) | 409 (run in flight), 422 |
+| `GET` | `/api/v1/evaluation/runs` | — | `EvalRunListResponse` (200) | — |
+| `GET` | `/api/v1/evaluation/runs/{run_id}` | — | `EvalRunDetail` (200) | 404 |
+| `GET` | `/api/v1/evaluation/dataset` | — | `DatasetSummary` (200) | 404 (golden file missing) |
+| `GET` | `/api/v1/evaluation/metrics/definitions` | — | `MetricDefinitionsResponse` (200) | — |
 | `GET` | `/docs`, `/openapi.json` | — | Swagger UI / OpenAPI JSON (200) | — |
 
 Evaluation routes (`/api/v1/evaluation/*`) are mounted from
-`nexora.api.routes.evaluation` when that module exposes a `router`; see the
-evaluation stage for their contract.
+`nexora.api.routes.evaluation`. Their request and response models are defined
+in that module (not in `nexora.api.schemas`) so the evaluation stage owns its
+whole HTTP contract.
 
 ## Response shapes
 
@@ -93,6 +99,79 @@ All shapes are Pydantic models in `nexora.api.schemas`; the frozen domain models
 A provider outage never becomes a 500: `POST /api/v1/query` returns 200 with
 `abstained:true`, empty `citations`, `confidence:0.0` and an honest abstention
 message. Unknown `doc_ids` filters abstain the same way.
+
+## Evaluation
+
+Evaluation executes the committed 48-case golden set (`data/eval/golden.jsonl`,
+or `<data_dir>/eval/golden.jsonl` when present) through the same graph the query
+endpoint uses. `POST /run` **returns 202 immediately**; the work continues in a
+background `asyncio.Task`. Poll `GET /runs/{run_id}` until `status` is
+`complete` or `failed` (`frontend.api_client.NexoraClient.wait_for_eval` does
+this for the UI).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `EvalRunRequest.name` | `str?` | Human-readable label (default `"golden"`). |
+| `EvalRunRequest.limit` | `int?` | Evaluate at most N cases (≥1). |
+| `EvalRunRequest.concurrency` | `int?` | `1`, `2` or `4` (default `1`); anything else → 422. |
+
+**409 rule:** only one evaluation may run per application at a time. Starting a
+second run while one is `running` returns `409` with
+`{"error":{"code":"http_error","message":"an evaluation run is already in progress",...}}`.
+A `failed` or `complete` job releases the lock immediately.
+
+**Job-registry semantics:** jobs live in `app.state.nexora.eval_jobs` (a plain
+dict, initialised lazily) guarded by an `asyncio.Lock` for admission. The last
+10 jobs are kept in memory; older ones are still readable from the SQLite
+`eval_runs` table. A completed job keeps returning `status:"complete"` from the
+registry (not only from storage). `GET /runs` merges in-flight jobs at the
+front with `status:"running"` and `metrics:{}` so the UI can show progress;
+persisted rows carry no `status` field (`EvalRun.from_dict` ignores it).
+
+```jsonc
+// POST /api/v1/evaluation/run  { "name": "smoke", "limit": 8 }
+// → 202
+{"run_id":"eval_20261124T152346_cde1f5f3","status":"running",
+ "started_at":"2026-11-24T15:23:46.743594+00:00"}
+
+// GET /api/v1/evaluation/runs/eval_20261124T152346_cde1f5f3  (while running)
+{"run_id":"eval_...","status":"running","name":"smoke",
+ "dataset":"E:\\Projects\\Nexora\\data\\eval\\golden.jsonl","cases":8,
+ "created_at":"2026-...","duration_ms":0.0,"metrics":{},"per_item":[],
+ "error":null}
+
+// GET /api/v1/evaluation/runs/eval_20261124T152346_cde1f5f3  (complete)
+{"run_id":"eval_...","status":"complete","name":"smoke", ...,
+ "duration_ms":2426.75,
+ "metrics":{"cases":8,"recall@k":0.9045,"mrr":0.6431,
+            "abstention_accuracy":0.6458,"latency_p50_ms":17.6},
+ "per_item":[{"id":"q001","pass":true, ...}],
+ "error":null}
+// status may instead be "failed", in which case `error` is
+// "RuntimeError: ..." and `metrics`/`per_item` may be empty.
+
+// GET /api/v1/evaluation/runs
+{"items":[{"run_id":"eval_...","name":"smoke","dataset":"...","cases":8,
+  "created_at":"2026-...","duration_ms":2426.75,
+  "metrics":{...},"status":"running"}]}
+
+// GET /api/v1/evaluation/dataset
+{"path":".../data/eval/golden.jsonl","cases":48,
+ "by_difficulty":{"easy":12,"medium":14,"hard":22},
+ "by_tag":{"security":19,...},"by_document":{"security-runbook.md":15,...},
+ "ids_sample":["q001","q002", ...]}
+
+// GET /api/v1/evaluation/metrics/definitions
+{"definitions":{"recall@k":{"description":"Fraction of relevant chunks ...",
+ "retrieval_level":true},"faithfulness":{"description":"Verified-quote ratio ...",
+ "retrieval_level":false}, ...}}
+```
+
+`metrics` values are the aggregations from `nexora.evaluation.metrics`: the
+nine per-case means plus `n_<metric>` counts, `abstention_accuracy`,
+`latency_p50_ms` and `latency_p95_ms`. Retrieval-level metrics are `None` when
+traces do not persist the ranking. A missing golden file makes `/dataset`
+return **404** with a message naming the expected path (never a 500).
 
 ## Error envelope
 
@@ -169,4 +248,12 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/query \
 curl -s 'http://127.0.0.1:8000/api/v1/traces?limit=20'
 curl -s http://127.0.0.1:8000/api/v1/system/info
 curl -s http://127.0.0.1:8000/api/v1/system/stats
+
+# Start an evaluation (202, background task) and poll it to completion
+curl -s -X POST http://127.0.0.1:8000/api/v1/evaluation/run \
+  -H 'Content-Type: application/json' -d '{"name":"smoke","limit":8}'
+curl -s http://127.0.0.1:8000/api/v1/evaluation/runs/eval_20261124T152346_cde1f5f3
+curl -s http://127.0.0.1:8000/api/v1/evaluation/runs
+curl -s http://127.0.0.1:8000/api/v1/evaluation/dataset
+curl -s http://127.0.0.1:8000/api/v1/evaluation/metrics/definitions
 ```
