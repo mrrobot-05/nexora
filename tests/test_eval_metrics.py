@@ -251,6 +251,38 @@ def test_aggregate_empty_rows_returns_none_metrics_and_zero_counts() -> None:
     assert result["latency_p50_ms"] == 0.0
 
 
+def test_aggregate_includes_diagnostic_metrics_and_skips_none() -> None:
+    rows = [
+        _row(
+            semantic_similarity=0.8,
+            answer_containment=1.0,
+            numeric_agreement=True,
+        ),
+        _row(
+            semantic_similarity=None,
+            answer_containment=0.5,
+            numeric_agreement=None,
+        ),
+        _row(
+            semantic_similarity=0.4,
+            answer_containment=0.0,
+            numeric_agreement=False,
+        ),
+    ]
+    result = metrics.aggregate(rows)
+    assert result["semantic_similarity"] == 0.6  # (0.8 + 0.4) / 2
+    assert result["n_semantic_similarity"] == 2
+    assert result["answer_containment"] == 0.5  # (1.0 + 0.5 + 0.0) / 3
+    assert result["n_answer_containment"] == 3
+    # Booleans are averaged like abstention_correct: True -> 1, False -> 0.
+    assert result["numeric_agreement"] == 0.5
+    assert result["n_numeric_agreement"] == 2
+    empty = metrics.aggregate([])
+    assert empty["semantic_similarity"] is None and empty["n_semantic_similarity"] == 0
+    assert empty["answer_containment"] is None and empty["n_answer_containment"] == 0
+    assert empty["numeric_agreement"] is None and empty["n_numeric_agreement"] == 0
+
+
 # --- per_case_report -------------------------------------------------------
 
 

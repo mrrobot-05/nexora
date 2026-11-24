@@ -378,3 +378,26 @@ the reported run; 9/48 cases never reached the model because of the injection
 gate; `answer_similarity` is a lexical proxy, not a factuality judgement; and
 the retrieval metrics are model-independent, matching the mock baseline
 exactly. No code change was made to address any finding in this report.
+
+---
+
+## Metric note (added after analysis)
+
+The 15 `other` failures in §5 (q002, q004, q009, q014, q017, q022, q026, q029,
+q031–q037) were **lexical-only failures**: the answer stated the required fact,
+but token-F1 against a short golden string fell below the `>= 0.50` gate. That
+is a metric defect (a verbose but correct answer scores near zero), not a model
+defect. This note does **not** change any baseline number recorded above.
+
+`answer_containment`, `semantic_answer_similarity` (offline local
+`BAAI/bge-small-en-v1.5`) and `numeric_agreement` are now reported alongside
+the lexical metric; they are diagnostic and leave the verdict unchanged. A
+post-hoc recomputation over the *existing* per-case rows of
+`reports/eval_20261124T211902971964Z.json` (no new generation run) gave, for
+those 15 cases: lexical F1 `0.3765`, containment `0.9449`, semantic `0.8138`
+(numeric agreement `True` on 12/13 cases with numbers). For five clearly wrong
+unexpected-abstention answers from the same report the values were F1 `0.0000`,
+containment `0.0000`, semantic `0.4204`. Embedding similarity rewards topical
+overlap rather than factuality, hence the accompanying numeric and citation
+signals; see `docs/EVALUATION.md` for formulas, `None` rules and limitations.
+

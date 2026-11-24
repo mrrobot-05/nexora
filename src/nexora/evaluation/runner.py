@@ -10,6 +10,11 @@ persists the final ranking under ``graph_trace['retrieval']['retrieved_chunk_ids
 older traces that carry ``retrieved`` / ``retrieved_chunk_ids`` at another level
 are still understood.  Citations are **not** treated as the retrieved ranking:
 they are a filtered subset and would inflate recall.
+
+The semantic answer metric reuses the graph's existing embedder (the
+``get_embedder(settings)`` instance shared by ``build_index_stack``) and caches
+it for the whole run.  If no embedder can be reached or it raises, the metric is
+``None`` and the run continues.
 """
 
 from __future__ import annotations
@@ -54,6 +59,27 @@ _RETRIEVAL_KEYS = (
     "top_chunk_ids",
     "retrieval",  # graph_trace['retrieval'] diagnostic envelope
 )
+
+#: Attribute paths checked, in order, for an embedder already owned by the
+#: caller (graph facade, API AppState retriever, index stacks).  Reusing one of
+#: these avoids building a second model instance for evaluation.
+_EMBEDDER_PATHS = (
+    "embedder",
+    "nodes.retriever.embedder",
+    "nodes.retriever.vector_store.embedder",
+    "retriever.embedder",
+    "indexer.vector_store.embedder",
+    "vector_store.embedder",
+)
+
+
+def _read_path(value: Any, path: str) -> Any:
+    """Follow a dotted attribute path, returning ``None`` if it is not there."""
+    for part in path.split("."):
+        if value is None:
+            return None
+        value = getattr(value, part, None)
+    return value
 
 
 class EvalReport(BaseModel):
@@ -167,6 +193,11 @@ class EvaluationRunner:
         Golden manifest used to remap golden doc ids to live doc ids. Defaults
         to ``manifest.json`` next to *dataset_path*, or the committed one when
         golden-looking ids are passed directly to :meth:`run`.
+    embedder:
+        Optional pre-built embedder for the semantic answer metric (e.g.
+        ``AppState.embedder``).  When omitted, the runner reuses the graph's
+        embedder or the one cached by ``get_embedder(settings)``.  Nothing is
+        constructed here until :meth:`run` needs it.
     """
 
     def __init__(
@@ -179,6 +210,7 @@ class EvaluationRunner:
         reports_dir: str | Path | None = None,
         concurrency: int = 1,
         manifest_path: str | Path | None = None,
+        embedder: Any = None,
     ) -> None:
         if concurrency not in SUPPORTED_CONCURRENCY:
             raise EvaluationError(
@@ -194,6 +226,40 @@ class EvaluationRunner:
         self.manifest_path = Path(manifest_path) if manifest_path is not None else None
         self.last_report_path: Path | None = None
         self.last_report: EvalReport | None = None
+        self.embedder: Any = embedder
+        self._embedder_resolved = embedder is not None
+
+    # --- semantic embedder plumbing ---------------------------------------
+
+    def _resolve_embedder(self) -> Any:
+        """Find one usable embedder and cache it (including a failure as None).
+
+        Preference order: explicit constructor argument, an embedder already
+        reachable from the graph/API state, then ``get_embedder(settings)``
+        (itself cached per backend/model/dimension, so this is the same object
+        the index stack uses).  Any failure is logged and downgraded to
+        ``None``: semantic metrics are optional and must not abort a run.
+        """
+        if self._embedder_resolved:
+            return self.embedder
+        self._embedder_resolved = True  # resolve once per runner, not per case
+        for path in _EMBEDDER_PATHS:
+            try:
+                candidate = _read_path(self.graph, path)
+            except Exception:  # noqa: BLE001 - diagnostic lookup must not fail a run
+                continue
+            if callable(getattr(candidate, "embed_query", None)):
+                self.embedder = candidate
+                return candidate
+        try:
+            from nexora.indexing.embeddings import get_embedder
+
+            candidate = get_embedder(self.settings) if self.settings is not None else None
+        except Exception as exc:  # noqa: BLE001 - e.g. unavailable ST backend
+            logger.warning("semantic answer metric unavailable: %s", type(exc).__name__)
+            candidate = None
+        self.embedder = candidate if callable(getattr(candidate, "embed_query", None)) else None
+        return self.embedder
 
     # --- trace plumbing ---------------------------------------------------
 
@@ -223,7 +289,7 @@ class EvaluationRunner:
 
     # --- single case ------------------------------------------------------
 
-    async def _run_case(self, case: GoldenCase) -> dict[str, Any]:
+    async def _run_case(self, case: GoldenCase, embedder: Any = None) -> dict[str, Any]:
         request = QueryRequest(query=case.query)
         error: str | None = None
         response: Any = None
@@ -250,6 +316,7 @@ class EvaluationRunner:
                 "latency_ms": latency_ms,
                 "error": error,
             },
+            embedder=self._resolve_embedder() if embedder is None else embedder,
         )
 
     async def _notify(
@@ -352,6 +419,7 @@ class EvaluationRunner:
                 details={"run_id": run_id},
             )
         cases = list(cases)
+        embedder = self._resolve_embedder()  # one instance for every case in the run
         resolver = self._resolver(cases)
         resolved_cases = resolver.resolve_all(cases)
         unresolved_by_index = {
@@ -378,7 +446,7 @@ class EvaluationRunner:
 
         async def one(index: int, case: GoldenCase) -> dict[str, Any]:
             async with semaphore:
-                row = await self._run_case(resolved_cases[index].as_case())
+                row = await self._run_case(resolved_cases[index].as_case(), embedder=embedder)
             if index in unresolved_by_index:
                 # An unresolved ground truth is NOT a zero score: exclude the
                 # retrieval metrics (and citation precision, which depends on
@@ -406,6 +474,10 @@ class EvaluationRunner:
                 "name": name or "golden",
                 "retrieval_metrics_available": sum(
                     1 for row in rows if row.get("retrieval_metrics_available")
+                ),
+                "semantic_metrics_available": embedder is not None,
+                "semantic_embedder": (
+                    str(getattr(embedder, "name", "")) if embedder is not None else None
                 ),
             }
         )

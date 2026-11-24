@@ -93,6 +93,9 @@ Let `i` be a zero-based rank (`r = i + 1`):
 | `answer_similarity` | `0.75 * unigram-F1 + 0.25 * bigram-F1` of lowercase content tokens (stopwords dropped) | never `None` |
 | `answer_contains_expected` | normalized substring, else content-token multiset containment | never `None` |
 | `abstention_correct` | `expected_abstain == actual_abstained` | never `None` |
+| `semantic_similarity` | `max(0, cosine(embed(expected), embed(actual)))`, clamped to `[0, 1]` | empty answer, missing/failing embedder |
+| `answer_containment` | `\|expected_tokens ∩ actual_tokens\| / \|expected_tokens\|` (multiset, one-directional, stopwords removed) | never `None` (`0.0` for no expected tokens) |
+| `numeric_agreement` | boolean number/date sanity check (rules below) | expected answer has no numbers |
 
 `aggregate()` additionally reports `cases`, `answered`, `abstained`, `errors`,
 nearest-rank `latency_p50_ms` / `latency_p95_ms`, and `abstention_accuracy`
@@ -115,7 +118,50 @@ It is a **lexical proxy, not semantic truth**: identical wording scores `1.0`,
 disjoint words score `0.0`, and a correct paraphrase with different vocabulary
 scores low. It rewards number/date precision (useful for this corpus) but must
 never be read as a factuality judgement. `answer_contains_expected` is a second,
-stricter lexical signal; neither substitutes for human review.
+stricter lexical signal; neither substitutes for human review. The lexical
+function and its `0.50` verdict gate are **retained unchanged** so results stay
+comparable with the recorded mock and real-provider baselines.
+
+### Added diagnostic answer metrics
+
+Three metrics complement the lexical proxy; all are written into every
+`per_case_report()` row and averaged by `aggregate()` with `n_<metric>` counts.
+They are **diagnostic only** — they do not change `pass` — so older and newer
+reports remain comparable.
+
+* `answer_containment(expected, actual)` =
+  `|expected_tokens ∩ actual_tokens| / |expected_tokens|` after the same
+  NFKD/casefold/stopword tokenization as token-F1, using multiset intersection.
+  It is one-directional: extra words in a verbose answer are free. `0.0` when
+  the expected answer has no content tokens; never `None`.
+* `semantic_answer_similarity(expected, actual, embedder)` =
+  `max(0, cosine(embed(expected), embed(actual)))`, clamped to `[0, 1]`; the
+  batch form `semantic_answer_similarity_batch(pairs, embedder)` embeds each
+  distinct text once per batch. Both accept **any** object exposing
+  `embed_query(text) -> list[float]` (the existing `Embedder` protocol), so
+  tests inject a deterministic fake. `None` for empty inputs, a missing method,
+  or an embedder error. The runner passes the embedder it already owns —
+  `AppState.embedder` / `graph.nodes.retriever.embedder`, otherwise the cached
+  `get_embedder(settings)` instance — resolves it **once per run** and never
+  constructs a second model instance. If no embedder is usable the run
+  continues with `semantic_similarity = None` and `n_semantic_similarity = 0`.
+* `numeric_agreement(expected, actual)` is a conservative sanity check, not a
+  proof: extract `(number, unit)` facts (integers, decimals, percentages, month
+  name + day number; citation markers and chunk ids are ignored). Return
+  `False` when the answer asserts a different number **in the same unit**
+  (`30 days` vs `90 days`, `June 5` vs `June 6` or `5 July`), otherwise `True`
+  only when every expected fact appears; `None` when the expected answer has no
+  numbers. Extra numbers with a different unit are not contradictions, but a
+  verbose answer that mentions another number *in the same unit* will be
+  flagged — a deliberate conservative bias.
+
+**Honest limitation of embedding similarity.** Cosine distance rewards topical
+overlap, not factual correctness: a fluent answer about the right policy with a
+wrong number can score high, and the absolute scale depends on the configured
+backend (deterministic `hash` in the offline CLI, dense `BAAI/bge-small-en-v1.5`
+in a neural run). That is why `numeric_agreement`, `faithfulness` (verified
+quotes) and the two citation metrics remain in the report. None of these
+signals proves a fact on its own; human review is still required.
 
 ---
 
@@ -221,6 +267,26 @@ provider, not target scores. The mock's extractive answers ("Based on the
 retrieved evidence: ...") share few tokens with the human-written golden
 sentences, which is why lexical similarity is low even where the right fact is
 quoted (faithfulness 0.8021).
+
+### Post-hoc recomputation of the new metrics (not a new baseline)
+
+The numbers above were **not** re-measured by generating new answers. The new
+metrics were computed afterwards from the already-persisted per-case rows of
+the reported real-provider report
+(`reports/eval_20261124T211902971964Z.json`, gitignored), using the locally
+cached `BAAI/bge-small-en-v1.5` embedder offline. Lexical F1 matches the
+recorded `0.3826` exactly, confirming the rows are the same ones.
+
+| Slice | Cases | lexical F1 | containment | semantic (BGE) | numeric True |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All cases | 48 | 0.3826 | 0.6767 | 0.7450 | 23/35 (13 had no numbers) |
+| Audited `other` cases (correct but lexical-only failures) | 15 | 0.3765 | 0.9449 | 0.8138 | 12/13 (2 had no numbers) |
+| Lowest-F1 5 of those correct-but-verbose cases | 5 | 0.2805 | 0.9359 | 0.7716 | 2/3 (2 had no numbers) |
+| 5 incorrect unexpected-abstention cases | 5 | 0.0000 | 0.0000 | 0.4204 | 0/5 |
+
+The 15 `other` ids and the five incorrect ids (`q006`, `q007`, `q012`, `q016`,
+`q019`) come from the audit in `docs/RESULTS_LLM.md`. These are diagnostic
+observations on existing artifacts, not a claim that the model improved.
 
 ### Why the retrieval metrics are now available
 
