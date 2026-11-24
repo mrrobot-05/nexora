@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Nexora API Reference</title>
+</head>
+<body>
+  <h1>Nexora API Reference</h1>
+  <p>Version 1.8. Last updated 2026-03-02. Nexora is Northwind Labs' internal
+  knowledge-management platform.</p>
+
+  <h2>Authentication</h2>
+  <p>API tokens use the nx_live_ prefix. Include them in the Authorization
+  header as a bearer token. API tokens expire after 90 days.</p>
+
+  <h2>Rate limits</h2>
+  <p>The API rate limit is 120 requests per minute per tenant. A burst of 20
+  requests is allowed on top of that limit. A 429 response includes a
+  Retry-After header.</p>
+
+  <h2>Endpoints</h2>
+  <table>
+    <thead>
+      <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>GET</td><td>/v1/documents</td><td>List ingested documents</td></tr>
+      <tr><td>POST</td><td>/v1/query</td><td>Ask a grounded question</td></tr>
+      <tr><td>DELETE</td><td>/v1/documents/{id}</td><td>Remove a document</td></tr>
+      <tr><td>GET</td><td>/v1/health</td><td>Service health check</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Errors</h2>
+  <p>400 means an invalid request. 401 means a missing or expired token.
+  429 means the rate limit was reached. 500 means an internal error. Every
+  error body has the shape {"error": {"code": "...", "message": "..."}}.</p>
+
+  <h2>Data retention</h2>
+  <p>Audit logs are retained for 400 days. The data retention window is 400
+  days for queries and documents as well.</p>
+</body>
+</html>

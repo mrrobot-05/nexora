@@ -1,0 +1,26 @@
+Nexora Pricing FAQ
+Northwind Labs | Updated 2026-04-01
+
+Q: When can I get my money back?
+A: Refunds are available within 30 calendar days of purchase. Approved refunds arrive within 5 business days.
+
+Q: What does the Standard plan include?
+A: The Standard plan includes 50 GB of storage per tenant. The Standard plan supports up to 25 seats. Standard seats cost $12 per seat per month.
+
+Q: What does the Enterprise plan include?
+A: The Enterprise plan includes 500 GB of storage per tenant. Enterprise seats cost $28 per seat per month. There is no seat limit on Enterprise.
+
+Q: Do the plans keep data for the same length of time?
+A: Yes. The data retention window is 400 days on every plan. A refund does not change this retention window.
+
+Q: How do I ask for a refund?
+A: Email billing@northwind.example. Include your invoice number. Support questions go to support@northwind.example.
+
+Q: Are annual contracts discounted?
+A: Annual prepay bills for 10 months and includes 2 free months. The discount applies to both plans.
+
+Q: Where do I report a suspected phishing message?
+A: Phishing attempts must be reported within 1 hour of receipt. Report suspected security incidents to security@northwind.example.
+
+Q: Which plan should a 60-person team choose?
+A: Enterprise. The Standard plan supports up to 25 seats. Enterprise has no seat limit and includes 500 GB of storage per tenant.
