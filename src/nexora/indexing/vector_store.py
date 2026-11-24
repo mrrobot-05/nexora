@@ -90,7 +90,9 @@ class ChromaVectorStore:
             )
             self.reset()
             return
-        self._client.close()  # never leak SQLite handles when refusing a collection
+        # Never leak SQLite handles when refusing a collection. chromadb's factory is
+        # typed as ClientAPI, but the runtime PersistentClient (Client) implements close().
+        self._client.close()  # type: ignore[attr-defined]  # audited third-party stub
         raise NexoraError(
             "Chroma collection was built with a different embedding model or "
             "dimension; reindex the documents before querying (see ensure_consistent/reindex_all)",
@@ -171,8 +173,7 @@ class ChromaVectorStore:
         vector = self.embedder.embed_query(text)
         if len(vector) != self.embedder.dimension:
             raise NexoraError(
-                f"query embedding dimension {len(vector)} does not match "
-                f"{self.embedder.dimension}",
+                f"query embedding dimension {len(vector)} does not match {self.embedder.dimension}",
                 code="embedding_dimension_mismatch",
                 details={"actual": len(vector), "expected": self.embedder.dimension},
             )
@@ -216,9 +217,7 @@ class ChromaVectorStore:
         documents = (result.get("documents") or [[]])[0]
         return [
             (str(chunk_id), float(1.0 - distance), str(document))
-            for chunk_id, distance, document in zip(
-                ids, distances, documents, strict=False
-            )
+            for chunk_id, distance, document in zip(ids, distances, documents, strict=False)
         ]
 
     def delete_document(self, doc_id: str) -> None:
@@ -266,4 +265,5 @@ class ChromaVectorStore:
     def close(self) -> None:
         """Release the Chroma SQLite handles (useful in tests on Windows)."""
         with self._lock:
-            self._client.close()
+            # chromadb's ClientAPI stub omits close(); the runtime Client has it.
+            self._client.close()  # type: ignore[attr-defined]  # audited third-party stub

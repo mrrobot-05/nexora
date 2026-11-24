@@ -36,7 +36,7 @@ def settings() -> SimpleNamespace:
         ("report.pdf", "report.pdf"),
         ("my report 2024.pdf", "my_report_2024.pdf"),
         ("..hidden-file.txt", "hidden-file.txt"),
-        ("a<b>:c\"d|e?f*.txt", "abcdef.txt"),
+        ('a<b>:c"d|e?f*.txt', "abcdef.txt"),
     ],
 )
 def test_sanitize_filename_basics(raw: str, expected: str) -> None:
@@ -62,12 +62,17 @@ def test_sanitize_filename_caps_length_keeping_extension() -> None:
 
 def test_validate_upload_accepts_real_pdf_and_docx(settings: SimpleNamespace) -> None:
     pdf = validate_upload(
-        "policy.pdf", 1024, declared_mime="application/pdf", settings=settings,
+        "policy.pdf",
+        1024,
+        declared_mime="application/pdf",
+        settings=settings,
         content=b"%PDF-1.4\n" + b"x" * 100,
     )
     assert (pdf.extension, pdf.mime) == (".pdf", "application/pdf")
     docx = validate_upload(
-        "notes.docx", 4096, settings=settings,
+        "notes.docx",
+        4096,
+        settings=settings,
         content=b"PK\x03\x04" + b"word/document.xml" + b"x" * 16,
     )
     assert docx.mime.startswith("application/vnd.openxmlformats")
@@ -75,8 +80,11 @@ def test_validate_upload_accepts_real_pdf_and_docx(settings: SimpleNamespace) ->
 
 def test_validate_upload_accepts_plain_text(settings: SimpleNamespace) -> None:
     result = validate_upload(
-        "notes.md", 60, declared_mime="text/plain; charset=utf-8",
-        settings=settings, content=b"# Notes\nRefunds take 30 days.\n",
+        "notes.md",
+        60,
+        declared_mime="text/plain; charset=utf-8",
+        settings=settings,
+        content=b"# Notes\nRefunds take 30 days.\n",
     )
     assert result.extension == ".md" and result.filename == "notes.md"
 
@@ -104,7 +112,9 @@ def test_validate_upload_rejects_fake_pdf(settings: SimpleNamespace) -> None:
 def test_validate_upload_rejects_other_office_formats(settings: SimpleNamespace) -> None:
     with pytest.raises(UnsupportedFileError):
         validate_upload(
-            "sheet.docx", 500, settings=settings,
+            "sheet.docx",
+            500,
+            settings=settings,
             content=b"PK\x03\x04" + b"xl/workbook.xml" + b"x" * 32,
         )
 
@@ -112,7 +122,10 @@ def test_validate_upload_rejects_other_office_formats(settings: SimpleNamespace)
 def test_validate_upload_declared_mime_mismatch(settings: SimpleNamespace) -> None:
     with pytest.raises(UnsupportedFileError):
         validate_upload(
-            "a.pdf", 64, declared_mime="text/html", settings=settings,
+            "a.pdf",
+            64,
+            declared_mime="text/html",
+            settings=settings,
             content=b"%PDF-1.7\nhello",
         )
 

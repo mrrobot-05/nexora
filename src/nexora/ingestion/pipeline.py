@@ -55,9 +55,7 @@ def _sanitize_filename(name: str) -> str:
     """Keep only a printable basename; path components never survive."""
 
     base = Path(name).name.replace("\\", "/").split("/")[-1]
-    cleaned = "".join(
-        char for char in base if ord(char) >= 32 and ord(char) != 127
-    ).strip()
+    cleaned = "".join(char for char in base if ord(char) >= 32 and ord(char) != 127).strip()
     return (cleaned or "document")[:200]
 
 
@@ -126,9 +124,7 @@ class IngestionService:
         with suppress(Exception):  # pragma: no cover - best-effort index rollback
             self.indexer.remove_document(doc_id)
 
-    def ingest_path(
-        self, path: Path, *, tags: list[str] | None = None
-    ) -> IngestResult:
+    def ingest_path(self, path: Path, *, tags: list[str] | None = None) -> IngestResult:
         """Validate and ingest a local file, returning metadata and dedupe flag."""
 
         source = Path(path)
@@ -141,9 +137,7 @@ class IngestionService:
             return IngestResult(document=existing, dedupe=True)
 
         doc_id = new_doc_id()
-        stored_path = self._safe_join(
-            self.settings.uploads_dir, f"{doc_id}{extension}"
-        )
+        stored_path = self._safe_join(self.settings.uploads_dir, f"{doc_id}{extension}")
         meta = DocumentMeta(
             doc_id=doc_id,
             filename=filename,
@@ -210,8 +204,6 @@ class IngestionService:
             ) from exc
         self.repo.delete_document(doc_id)
         extension = Path(document.filename).suffix.lower()
-        stored_path = self._safe_join(
-            self.settings.uploads_dir, f"{doc_id}{extension}"
-        )
+        stored_path = self._safe_join(self.settings.uploads_dir, f"{doc_id}{extension}")
         self._discard_upload(stored_path)
         return True

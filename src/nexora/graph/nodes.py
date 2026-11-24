@@ -61,14 +61,84 @@ _QUOTE_BOUNDARY_RE = re.compile(r'(?<=[.!?])"\s+(?=\[\d+\])')
 
 _STOPWORDS = frozenset(
     {
-        "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "can",
-        "could", "did", "do", "does", "for", "from", "had", "has", "have", "he",
-        "her", "his", "how", "i", "if", "in", "into", "is", "it", "its", "may",
-        "might", "more", "most", "must", "not", "of", "on", "or", "our", "out",
-        "she", "should", "so", "than", "that", "the", "their", "them", "then",
-        "there", "these", "they", "this", "those", "to", "was", "we", "were",
-        "what", "when", "where", "which", "who", "why", "will", "with", "would",
-        "you", "your", "about", "please", "tell", "me", "give", "find", "show",
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "may",
+        "might",
+        "more",
+        "most",
+        "must",
+        "not",
+        "of",
+        "on",
+        "or",
+        "our",
+        "out",
+        "she",
+        "should",
+        "so",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
+        "about",
+        "please",
+        "tell",
+        "me",
+        "give",
+        "find",
+        "show",
     }
 )
 _TOKEN_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)?", re.UNICODE)
@@ -87,14 +157,20 @@ _MAX_LLM_GRADE_WEIGHT = 0.5
 def _tokens(text: str) -> set[str]:
     """Lowercase content tokens (stopwords and single characters removed)."""
     normalized = unicodedata.normalize("NFKD", text).casefold()
-    return {token for token in _TOKEN_RE.findall(normalized) if token not in _STOPWORDS and len(token) > 1}
+    return {
+        token
+        for token in _TOKEN_RE.findall(normalized)
+        if token not in _STOPWORDS and len(token) > 1
+    }
 
 
 def _section_match(query: str, passage: RetrievedChunk) -> bool:
     """True when a query term matches the passage section or filename."""
     title = f"{passage.section or ''} {passage.filename}".casefold()
     for token in _tokens(query):
-        if len(token) >= 4 and (token in title or any(len(t) >= 4 and t in token for t in _tokens(title))):
+        if len(token) >= 4 and (
+            token in title or any(len(t) >= 4 and t in token for t in _tokens(title))
+        ):
             return True
     return False
 
@@ -290,9 +366,7 @@ class GraphNodes:
             "retrieval_loops": loops,
         }
 
-    def _heuristic_grades(
-        self, query: str, passages: list[RetrievedChunk]
-    ) -> dict[str, float]:
+    def _heuristic_grades(self, query: str, passages: list[RetrievedChunk]) -> dict[str, float]:
         """Deterministic hybrid relevance grade.
 
         ``grade = 0.55 * fusion + 0.30 * lexical_jaccard + 0.15 * title_match``
@@ -310,9 +384,7 @@ class GraphNodes:
         scores: dict[str, float] = {}
         for passage in passages:
             fusion = min(1.0, max(0.0, float(passage.score) / max_rrf))
-            passage_tokens = _tokens(
-                f"{passage.text} {passage.filename} {passage.section or ''}"
-            )
+            passage_tokens = _tokens(f"{passage.text} {passage.filename} {passage.section or ''}")
             union = query_tokens | passage_tokens
             lexical = len(query_tokens & passage_tokens) / len(union) if union else 0.0
             title = 1.0 if _section_match(query, passage) else 0.0
@@ -509,19 +581,12 @@ class GraphNodes:
         draft = state.get("draft_answer", "") or ""
         passages = state.get("retrieved", []) or []
         injection = _injection_detected(state)
-        citations, validation = validate_answer(
-            draft, passages, injection_detected=injection
-        )
+        citations, validation = validate_answer(draft, passages, injection_detected=injection)
         problems = validation.reasons
         unresolvable = any(
-            "could not be resolved" in reason or "valid range" in reason
-            for reason in problems
+            "could not be resolved" in reason or "valid range" in reason for reason in problems
         )
-        no_evidence = (
-            not passages
-            or not draft.strip()
-            or draft.strip() == ABSTENTION_MESSAGE
-        )
+        no_evidence = not passages or not draft.strip() or draft.strip() == ABSTENTION_MESSAGE
         can_repair = (
             not validation.passed
             and int(state.get("repair_loops", 0)) < 1

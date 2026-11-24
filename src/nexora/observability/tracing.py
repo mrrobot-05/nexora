@@ -93,7 +93,7 @@ class _SpanContext:
         self._begin()
         return self
 
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Literal[False]:
         self._end("error" if exc_type is not None else "ok", str(exc) if exc else None)
         return False  # propagate the caller's exception; we only swallow our own
 
@@ -101,7 +101,7 @@ class _SpanContext:
         self._begin()
         return self
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Literal[False]:
         return self.__exit__(exc_type, exc, tb)
 
 
@@ -184,8 +184,7 @@ class TraceRecorder:
             "span_count": len(spans),
             "total_ms": round(sum(span.duration_ms for span in spans), 4),
             "slowest": [
-                {"name": span.name, "duration_ms": round(span.duration_ms, 4)}
-                for span in slowest
+                {"name": span.name, "duration_ms": round(span.duration_ms, 4)} for span in slowest
             ],
         }
 
@@ -223,9 +222,7 @@ class TraceStore:
                 raise TypeError("expected a TraceRecorder or trace dict")
             path = self.trace_dir / self._filename(trace_id)
             self.trace_dir.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             with self._lock:
                 self._cache[trace_id] = data
                 self._cache.move_to_end(trace_id)
@@ -337,7 +334,8 @@ def timed_node(name: str) -> Callable[[_F], _F]:
             duration = max(0.0, (time.monotonic() - started) * 1000.0)
             recorder.record(name, duration_ms=duration, status="ok")
             previous = (
-                state.get("metrics", {}) if isinstance(state, Mapping)
+                state.get("metrics", {})
+                if isinstance(state, Mapping)
                 else getattr(state, "metrics", {})
             ) or {}
             metrics = dict(previous)

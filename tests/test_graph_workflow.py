@@ -12,7 +12,9 @@ from nexora.models import AnswerPayload, QueryRequest, ValidationResult
 TRACE = "tr_workflow"
 
 
-def payload(answer: str, *, abstained: bool, citations=None, confidence: float = 0.5) -> AnswerPayload:
+def payload(
+    answer: str, *, abstained: bool, citations=None, confidence: float = 0.5
+) -> AnswerPayload:
     return AnswerPayload(
         answer=answer,
         citations=citations or [],
@@ -121,15 +123,24 @@ def _grade(sufficient: bool, rewrite: bool = False) -> dict:
 
 def test_branch_sufficient_first_try(tmp_settings):
     final = payload("grounded answer", abstained=False)
-    nodes = FakeNodes(script={
-        "grade": [_grade(True)],
-        "validate_citations": [{"validation": ValidationResult(passed=True), "should_repair": False}],
-        "finalize": [{"answer_payload": final}],
-    })
+    nodes = FakeNodes(
+        script={
+            "grade": [_grade(True)],
+            "validate_citations": [
+                {"validation": ValidationResult(passed=True), "should_repair": False}
+            ],
+            "finalize": [{"answer_payload": final}],
+        }
+    )
     state = run(nodes, tmp_settings)
     assert nodes.visits == [
-        "parse_query", "retrieve", "grade", "build_context",
-        "generate", "validate_citations", "finalize",
+        "parse_query",
+        "retrieve",
+        "grade",
+        "build_context",
+        "generate",
+        "validate_citations",
+        "finalize",
     ]
     assert state["answer_payload"].trace_id == TRACE
     assert state["answer_payload"].abstained is False
@@ -137,11 +148,13 @@ def test_branch_sufficient_first_try(tmp_settings):
 
 def test_branch_rewrite_then_sufficient(tmp_settings):
     final = payload("answer after rewrite", abstained=False)
-    nodes = FakeNodes(script={
-        "grade": [_grade(False, rewrite=True), _grade(True)],
-        "validate_citations": [{"validation": ValidationResult(passed=True)}],
-        "finalize": [{"answer_payload": final}],
-    })
+    nodes = FakeNodes(
+        script={
+            "grade": [_grade(False, rewrite=True), _grade(True)],
+            "validate_citations": [{"validation": ValidationResult(passed=True)}],
+            "finalize": [{"answer_payload": final}],
+        }
+    )
     state = run(nodes, tmp_settings)
     assert nodes.visits.count("retrieve") == 2
     assert "rewrite" in nodes.visits
@@ -149,10 +162,12 @@ def test_branch_rewrite_then_sufficient(tmp_settings):
 
 
 def test_branch_no_evidence_abstains(tmp_settings):
-    nodes = FakeNodes(script={
-        "grade": [_grade(False)],
-        "abstain": [{"answer_payload": payload("no evidence", abstained=True)}],
-    })
+    nodes = FakeNodes(
+        script={
+            "grade": [_grade(False)],
+            "abstain": [{"answer_payload": payload("no evidence", abstained=True)}],
+        }
+    )
     state = run(nodes, tmp_settings)
     assert "rewrite" not in nodes.visits
     assert "generate" not in nodes.visits
@@ -161,31 +176,37 @@ def test_branch_no_evidence_abstains(tmp_settings):
 
 
 def test_branch_injection_abstains(tmp_settings):
-    nodes = FakeNodes(script={
-        "grade": [_grade(True)],
-        "validate_citations": [{
-            "validation": ValidationResult(
-                passed=False,
-                injection_detected=True,
-                reasons=["prompt injection detected in untrusted document text"],
-            ),
-            "should_repair": False,
-        }],
-        "abstain": [{
-            "answer_payload": AnswerPayload(
-                answer="injected",
-                abstained=True,
-                confidence=0.0,
-                citations=[],
-                validation=ValidationResult(
-                    passed=False,
-                    injection_detected=True,
-                    reasons=["prompt injection detected in untrusted document text"],
-                ),
-                trace_id=TRACE,
-            )
-        }],
-    })
+    nodes = FakeNodes(
+        script={
+            "grade": [_grade(True)],
+            "validate_citations": [
+                {
+                    "validation": ValidationResult(
+                        passed=False,
+                        injection_detected=True,
+                        reasons=["prompt injection detected in untrusted document text"],
+                    ),
+                    "should_repair": False,
+                }
+            ],
+            "abstain": [
+                {
+                    "answer_payload": AnswerPayload(
+                        answer="injected",
+                        abstained=True,
+                        confidence=0.0,
+                        citations=[],
+                        validation=ValidationResult(
+                            passed=False,
+                            injection_detected=True,
+                            reasons=["prompt injection detected in untrusted document text"],
+                        ),
+                        trace_id=TRACE,
+                    )
+                }
+            ],
+        }
+    )
     state = run(nodes, tmp_settings)
     assert "repair" not in nodes.visits
     assert state["answer_payload"].abstained is True
@@ -194,14 +215,19 @@ def test_branch_injection_abstains(tmp_settings):
 
 def test_branch_repair_then_pass(tmp_settings):
     final = payload("repaired answer", abstained=False)
-    nodes = FakeNodes(script={
-        "grade": [_grade(True)],
-        "validate_citations": [
-            {"validation": ValidationResult(passed=False, reasons=["bad quote"]), "should_repair": True},
-            {"validation": ValidationResult(passed=True), "should_repair": False},
-        ],
-        "finalize": [{"answer_payload": final}],
-    })
+    nodes = FakeNodes(
+        script={
+            "grade": [_grade(True)],
+            "validate_citations": [
+                {
+                    "validation": ValidationResult(passed=False, reasons=["bad quote"]),
+                    "should_repair": True,
+                },
+                {"validation": ValidationResult(passed=True), "should_repair": False},
+            ],
+            "finalize": [{"answer_payload": final}],
+        }
+    )
     state = run(nodes, tmp_settings)
     assert nodes.visits.count("validate_citations") == 2
     assert nodes.visits.count("repair") == 1
@@ -209,14 +235,22 @@ def test_branch_repair_then_pass(tmp_settings):
 
 
 def test_branch_repair_fails_then_abstains(tmp_settings):
-    nodes = FakeNodes(script={
-        "grade": [_grade(True)],
-        "validate_citations": [
-            {"validation": ValidationResult(passed=False, reasons=["bad quote"]), "should_repair": True},
-            {"validation": ValidationResult(passed=False, reasons=["still bad"]), "should_repair": False},
-        ],
-        "abstain": [{"answer_payload": payload("unrepaired", abstained=True)}],
-    })
+    nodes = FakeNodes(
+        script={
+            "grade": [_grade(True)],
+            "validate_citations": [
+                {
+                    "validation": ValidationResult(passed=False, reasons=["bad quote"]),
+                    "should_repair": True,
+                },
+                {
+                    "validation": ValidationResult(passed=False, reasons=["still bad"]),
+                    "should_repair": False,
+                },
+            ],
+            "abstain": [{"answer_payload": payload("unrepaired", abstained=True)}],
+        }
+    )
     state = run(nodes, tmp_settings)
     assert nodes.visits.count("repair") == 1
     assert state["answer_payload"].abstained is True

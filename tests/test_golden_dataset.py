@@ -95,8 +95,7 @@ def _raw_sample_text() -> dict[str, str]:
 def test_corpus_files_exist() -> None:
     assert SAMPLES.is_dir()
     produced = {
-        path.name for path in SAMPLES.iterdir()
-        if path.is_file() and not path.name.startswith(".")
+        path.name for path in SAMPLES.iterdir() if path.is_file() and not path.name.startswith(".")
     }
     assert produced == SAMPLE_FILENAMES
     for name in SAMPLE_FILENAMES:
@@ -179,7 +178,7 @@ def test_builder_import_has_no_side_effects() -> None:
 
     source = BUILDER.read_text(encoding="utf-8")
     assert re.search(r'if\s+__name__\s*==\s*["\']__main__["\']\s*:', source)
-    assert f"__name__" in source and "raise SystemExit(main())" in source
+    assert "__name__" in source and "raise SystemExit(main())" in source
 
 
 @pytest.mark.slow
@@ -200,10 +199,10 @@ def test_rebuilt_chunk_ids_resolve_to_anchor_text(
     """Every committed chunk id must be derivable from a fresh real ingestion."""
     _skip_without_loader_deps()
     module = _load_builder()
+    import shutil
     import tempfile
     from contextlib import suppress
     from pathlib import Path as _Path
-    import shutil
 
     tmp = _Path(tempfile.mkdtemp(prefix="nexora-golden-test-"))
     try:
@@ -213,8 +212,7 @@ def test_rebuilt_chunk_ids_resolve_to_anchor_text(
             for chunk_id in record["relevant_chunk_ids"]:
                 assert chunk_id in by_id, f"{chunk_id} was not produced by ingestion"
                 assert str(record["anchor"]) in by_id[chunk_id].text or any(
-                    anchor in by_id[chunk_id].text
-                    for anchor in _case_anchors(module, record["id"])
+                    anchor in by_id[chunk_id].text for anchor in _case_anchors(module, record["id"])
                 )
     finally:
         with suppress(Exception):

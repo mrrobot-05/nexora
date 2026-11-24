@@ -47,7 +47,7 @@ def test_env_prefix_override(monkeypatch):
     monkeypatch.setenv("NEXORA_APP_NAME", "CustomNexora")
     monkeypatch.setenv("NEXORA_FINAL_TOP_K", "9")
     monkeypatch.setenv("NEXORA_DEBUG", "true")
-    monkeypatch.setenv('NEXORA_CORS_ORIGINS', '["http://example.com"]')
+    monkeypatch.setenv("NEXORA_CORS_ORIGINS", '["http://example.com"]')
     s = Settings()
     assert s.app_name == "CustomNexora"
     assert s.final_top_k == 9

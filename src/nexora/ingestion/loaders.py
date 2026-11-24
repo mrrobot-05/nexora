@@ -106,9 +106,7 @@ def _normalize_text(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = "".join(
-        char
-        for char in text
-        if char in "\n\t" or (ord(char) >= 32 and ord(char) != 127)
+        char for char in text if char in "\n\t" or (ord(char) >= 32 and ord(char) != 127)
     )
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
@@ -285,11 +283,7 @@ def _load_docx(path: Path, mime: str) -> LoadedDocument:
 
     def flush() -> None:
         if parts:
-            pages.append(
-                PageContent(
-                    page=None, text="\n".join(parts), section=section
-                )
-            )
+            pages.append(PageContent(page=None, text="\n".join(parts), section=section))
             parts.clear()
 
     for kind, text in blocks:
@@ -305,9 +299,7 @@ def _load_text(path: Path, mime: str, *, markdown: bool) -> LoadedDocument:
     try:
         data = path.read_bytes()
     except OSError as exc:
-        raise IngestionError(
-            f"cannot read file: {path.name}", details={"error": str(exc)}
-        ) from exc
+        raise IngestionError(f"cannot read file: {path.name}", details={"error": str(exc)}) from exc
     text = _normalize_text(_decode_text(data))
     if not text:
         raise IngestionError("no extractable text", details={"filename": path.name})

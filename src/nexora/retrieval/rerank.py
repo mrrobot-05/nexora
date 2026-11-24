@@ -26,8 +26,7 @@ class Reranker(Protocol):
         chunks: list[RetrievedChunk],
         *,
         top_k: int | None = None,
-    ) -> list[RetrievedChunk]:
-        ...
+    ) -> list[RetrievedChunk]: ...
 
 
 class NoOpReranker:

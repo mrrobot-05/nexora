@@ -181,9 +181,7 @@ class Repository:
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
-            raise NotFoundError(
-                f"document {doc_id} not found", details={"doc_id": doc_id}
-            )
+            raise NotFoundError(f"document {doc_id} not found", details={"doc_id": doc_id})
         return _row_to_meta(row)
 
     def get_document_by_sha(self, sha256: str) -> DocumentMeta | None:
@@ -246,12 +244,8 @@ class Repository:
             with self.db.transaction() as conn:
                 cursor = conn.execute(sql, values)
                 if cursor.rowcount == 0:
-                    raise NotFoundError(
-                        f"document {doc_id} not found", details={"doc_id": doc_id}
-                    )
-                row = conn.execute(
-                    "SELECT * FROM documents WHERE doc_id = ?", (doc_id,)
-                ).fetchone()
+                    raise NotFoundError(f"document {doc_id} not found", details={"doc_id": doc_id})
+                row = conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
         except sqlite3.Error as exc:
             raise _storage_error("update", exc) from exc
         assert row is not None  # the UPDATE above succeeded
@@ -350,9 +344,7 @@ class Repository:
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
-            raise NotFoundError(
-                f"chunk {chunk_id} not found", details={"chunk_id": chunk_id}
-            )
+            raise NotFoundError(f"chunk {chunk_id} not found", details={"chunk_id": chunk_id})
         return _row_to_chunk(row)
 
     def get_chunks_by_ids(self, chunk_ids: list[str]) -> list[Chunk]:
@@ -401,11 +393,7 @@ class Repository:
         ``graph_trace``.
         """
 
-        data = (
-            payload.model_dump(mode="json")
-            if isinstance(payload, BaseModel)
-            else dict(payload)
-        )
+        data = payload.model_dump(mode="json") if isinstance(payload, BaseModel) else dict(payload)
         graph = dict(graph_trace or {})
         trace_id = str(data.get("trace_id") or new_trace_id())
         validation = data.get("validation") or {}
@@ -468,9 +456,7 @@ class Repository:
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
-            raise NotFoundError(
-                f"trace {trace_id} not found", details={"trace_id": trace_id}
-            )
+            raise NotFoundError(f"trace {trace_id} not found", details={"trace_id": trace_id})
         return _row_to_trace(row)
 
     def trace_stats(self) -> dict[str, Any]:
@@ -577,9 +563,7 @@ class Repository:
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
-            raise NotFoundError(
-                f"eval run {run_id} not found", details={"run_id": run_id}
-            )
+            raise NotFoundError(f"eval run {run_id} not found", details={"run_id": run_id})
         return _row_to_eval(row)
 
     # --- diagnostics ------------------------------------------------------
@@ -588,9 +572,7 @@ class Repository:
 
         try:
             conn = self.db.connection
-            documents = int(
-                conn.execute("SELECT COUNT(*) AS n FROM documents").fetchone()["n"]
-            )
+            documents = int(conn.execute("SELECT COUNT(*) AS n FROM documents").fetchone()["n"])
             chunks = int(conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"])
             return {
                 "ok": True,

@@ -90,14 +90,14 @@ def test_system_info(client: NexoraClient) -> None:
         "version": "0.1.0",
         "environment": "dev",
         "settings": {"max_upload_mb": 25},
-        "providers": [{"name": "mock", "available": True, "healthy": True, "cooldown_remaining_s": 0}],
+        "providers": [
+            {"name": "mock", "available": True, "healthy": True, "cooldown_remaining_s": 0}
+        ],
         "index": {"chunks": 9, "documents": 2, "embedder": "hash", "fingerprint": "fp"},
         "storage": {"db_path": "data/nexora.db", "uploads": 2},
     }
     with respx.mock(assert_all_called=True) as router:
-        route = router.get(f"{V1}/system/info").mock(
-            return_value=httpx.Response(200, json=payload)
-        )
+        route = router.get(f"{V1}/system/info").mock(return_value=httpx.Response(200, json=payload))
         info = client.system_info()
         assert isinstance(info, SystemInfo)
         assert info.app == "Nexora"
@@ -121,9 +121,7 @@ def test_system_stats(client: NexoraClient) -> None:
 def test_list_documents(client: NexoraClient) -> None:
     with respx.mock(assert_all_called=True) as router:
         route = router.get(f"{V1}/documents").mock(
-            return_value=httpx.Response(
-                200, json={"items": [_document_payload()], "total": 1}
-            )
+            return_value=httpx.Response(200, json={"items": [_document_payload()], "total": 1})
         )
         documents = client.list_documents()
         assert len(documents) == 1
@@ -227,9 +225,7 @@ def test_list_traces(client: NexoraClient) -> None:
         ]
     }
     with respx.mock(assert_all_called=True) as router:
-        route = router.get(f"{V1}/traces").mock(
-            return_value=httpx.Response(200, json=payload)
-        )
+        route = router.get(f"{V1}/traces").mock(return_value=httpx.Response(200, json=payload))
         traces = client.list_traces(limit=5)
         assert isinstance(traces[0], TraceSummary)
         assert traces[0].trace_id == "trace-1"
@@ -310,9 +306,7 @@ def test_upload_document_multipart_bytes(client: NexoraClient) -> None:
         assert response["chunks"] == 7
 
 
-def test_upload_document_from_path_and_optional_tags(
-    client: NexoraClient, tmp_path: Path
-) -> None:
+def test_upload_document_from_path_and_optional_tags(client: NexoraClient, tmp_path: Path) -> None:
     path = tmp_path / "notes.txt"
     path.write_text("hello world", encoding="utf-8")
     with respx.mock(assert_all_called=True) as router:
@@ -421,9 +415,7 @@ def test_get_retries_once_then_succeeds() -> None:
 
 def test_post_and_delete_are_never_retried(client: NexoraClient) -> None:
     with respx.mock(assert_all_called=True) as router:
-        query_route = router.post(f"{V1}/query").mock(
-            side_effect=httpx.ConnectError("refused")
-        )
+        query_route = router.post(f"{V1}/query").mock(side_effect=httpx.ConnectError("refused"))
         delete_route = router.delete(f"{V1}/documents/doc-1").mock(
             side_effect=httpx.ConnectError("refused")
         )
@@ -470,9 +462,7 @@ def test_wait_for_eval_deadline_with_instant_sleeper() -> None:
         respx.mock(assert_all_called=True) as router,
     ):
         route = router.get(f"{V1}/evaluation/runs/run-1").mock(
-            return_value=httpx.Response(
-                200, json={"run_id": "run-1", "status": "running"}
-            )
+            return_value=httpx.Response(200, json={"run_id": "run-1", "status": "running"})
         )
         with pytest.raises(ApiError) as caught:
             client.wait_for_eval("run-1", poll_s=0.5, timeout_s=1.0)

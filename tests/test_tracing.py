@@ -74,9 +74,7 @@ def test_summary_reports_total_and_slowest_three() -> None:
     summary = recorder.summary()
     assert summary["trace_id"] == "trace-4"
     assert summary["total_ms"] == pytest.approx(39.0)
-    assert [item["name"] for item in summary["slowest"]] == [
-        "node-1", "node-3", "node-0"
-    ]
+    assert [item["name"] for item in summary["slowest"]] == ["node-1", "node-3", "node-0"]
 
 
 @pytest.mark.asyncio

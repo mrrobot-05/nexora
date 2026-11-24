@@ -21,8 +21,7 @@ from nexora.llm.registry import (
 )
 
 GEMINI_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/"
-    "gemini-2.0-flash:generateContent"
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
 )
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -52,9 +51,7 @@ def sleeper():
 
 def _gemini_ok(text: str = "Gemini answer") -> dict:
     return {
-        "candidates": [
-            {"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}
-        ],
+        "candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}],
         "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 5},
     }
 
@@ -203,7 +200,9 @@ async def test_disabled_cache_never_stores(configured, sleeper):
 
 
 @pytest.mark.asyncio
-async def test_complete_json_parses_fenced_output_and_repairs_once(configured, sleeper, monkeypatch):
+async def test_complete_json_parses_fenced_output_and_repairs_once(
+    configured, sleeper, monkeypatch
+):
     class FakeJSONProvider(MockProvider):
         def __init__(self, settings):
             super().__init__(settings)

@@ -65,9 +65,7 @@ def test_hash_embedder_lexical_sanity():
     """A shared-word query must rank the relevant passage far above an unrelated one."""
     embedder = HashEmbedder(384)
     query = embedder.embed_query("refund policy")
-    relevant = embedder.embed_documents(
-        ["Refund policy: refunds within 30 days."]
-    )[0]
+    relevant = embedder.embed_documents(["Refund policy: refunds within 30 days."])[0]
     unrelated = embedder.embed_documents(
         ["Cooking recipe: preheat the oven and mix flour with butter and sugar."]
     )[0]
@@ -79,12 +77,8 @@ def test_hash_embedder_lexical_sanity():
 
 
 def test_embedding_fingerprint_tracks_backend_and_dimension():
-    assert embedding_fingerprint(HashEmbedder(384)) != embedding_fingerprint(
-        HashEmbedder(256)
-    )
-    assert embedding_fingerprint(HashEmbedder(384)) == embedding_fingerprint(
-        HashEmbedder(384)
-    )
+    assert embedding_fingerprint(HashEmbedder(384)) != embedding_fingerprint(HashEmbedder(256))
+    assert embedding_fingerprint(HashEmbedder(384)) == embedding_fingerprint(HashEmbedder(384))
 
 
 def test_get_embedder_hash_and_cache_reset():

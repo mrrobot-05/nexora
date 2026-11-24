@@ -357,7 +357,9 @@ async def test_real_graph_yields_retrieval_metrics_for_ten_cases(tmp_path: Path)
     database = init_db(settings.db_path)
     graph = build_graph(settings, Repository(database))
     try:
-        runner = EvaluationRunner(graph, Repository(database), settings, reports_dir=tmp_path / "reports")
+        runner = EvaluationRunner(
+            graph, Repository(database), settings, reports_dir=tmp_path / "reports"
+        )
         report = await runner.run(load_dataset(GOLDEN)[:10], persist=False)
         for name in ("recall@k", "mrr", "ndcg@k"):
             assert report.metrics[name] is not None, f"{name} is unavailable"

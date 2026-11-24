@@ -172,9 +172,7 @@ class HybridRetriever:
 
         leg_start = time.perf_counter()
         try:
-            sparse_raw = self.bm25.search(
-                query, top_k=self.settings.sparse_top_k, doc_ids=doc_ids
-            )
+            sparse_raw = self.bm25.search(query, top_k=self.settings.sparse_top_k, doc_ids=doc_ids)
         except Exception as exc:
             errors["sparse"] = str(exc)
             logger.warning("sparse retrieval leg failed: %s", exc, extra={"leg": "sparse"})

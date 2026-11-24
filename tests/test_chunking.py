@@ -65,8 +65,7 @@ def test_non_whitespace_content_is_preserved_as_a_subsequence() -> None:
         PageContent(
             page=1,
             text="\n\n".join(
-                f"Evidence sentence number {index} states useful facts."
-                for index in range(40)
+                f"Evidence sentence number {index} states useful facts." for index in range(40)
             ),
             section="Evidence",
         ),
@@ -75,9 +74,7 @@ def test_non_whitespace_content_is_preserved_as_a_subsequence() -> None:
     chunks = chunk_document(doc, chunk_size=35, chunk_overlap=7, doc_id="doc-1")
     original = _nonspace(doc.text)
     joined = _nonspace("\n".join(chunk.text for chunk in chunks))
-    assert _is_subsequence(original, joined), (
-        "chunking dropped or reordered source content"
-    )
+    assert _is_subsequence(original, joined), "chunking dropped or reordered source content"
 
 
 def test_no_chunk_exceeds_size_tolerance() -> None:
@@ -125,9 +122,7 @@ def test_orphans_are_attached_and_long_sentences_are_hard_split() -> None:
             text="Tiny bit.\n\n" + " ".join(f"word{index}" for index in range(120)),
         )
     )
-    chunks = chunk_document(
-        doc, chunk_size=10, chunk_overlap=3, min_chunk_chars=40, doc_id="doc-1"
-    )
+    chunks = chunk_document(doc, chunk_size=10, chunk_overlap=3, min_chunk_chars=40, doc_id="doc-1")
     assert len(chunks) > 5
     assert all(chunk.token_count <= 10 * 1.25 for chunk in chunks)
     assert "Tiny bit." in chunks[0].text
@@ -144,4 +139,6 @@ def test_count_tokens_handles_empty_text() -> None:
 @pytest.mark.parametrize("chunk_size", [0, -1])
 def test_invalid_chunk_size_is_rejected(chunk_size: int) -> None:
     with pytest.raises(ValueError):
-        chunk_document(_doc(PageContent(page=1, text="some text")), chunk_size=chunk_size, doc_id="doc-1")
+        chunk_document(
+            _doc(PageContent(page=1, text="some text")), chunk_size=chunk_size, doc_id="doc-1"
+        )

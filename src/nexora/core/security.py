@@ -42,9 +42,7 @@ MAX_FILENAME_CHARS = 120
 
 _MIME_BY_EXTENSION = {
     ".pdf": "application/pdf",
-    ".docx": (
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    ),
+    ".docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
     ".txt": "text/plain",
     ".md": "text/markdown",
     ".html": "text/html",
@@ -70,9 +68,7 @@ def strip_control_chars(text: str, *, keep_newlines: bool = True) -> str:
     cleaned = _ZERO_WIDTH_RE.sub("", text)
     if keep_newlines:
         return "".join(
-            char
-            for char in cleaned
-            if char in "\n\t" or not _CONTROL_CHARS_RE.match(char)
+            char for char in cleaned if char in "\n\t" or not _CONTROL_CHARS_RE.match(char)
         )
     return _CONTROL_CHARS_RE.sub("", cleaned)
 
@@ -177,9 +173,7 @@ def _sniff_extension(extension: str, head: bytes) -> None:
     if extension in {".html", ".htm"}:
         lowered = head[:4096].lower()
         if b"<!doctype" not in lowered and b"<html" not in lowered:
-            raise UnsupportedFileError(
-                "file content is not HTML", details={"extension": extension}
-            )
+            raise UnsupportedFileError("file content is not HTML", details={"extension": extension})
         return
 
     # Reject other ZIP-based Office formats even if the name was misleading.
@@ -315,9 +309,7 @@ class TokenBucket:
         now = self._clock()
         elapsed = max(0.0, now - self._last)
         self._last = now
-        self._tokens = min(
-            self.capacity, self._tokens + elapsed * self.refill_per_sec
-        )
+        self._tokens = min(self.capacity, self._tokens + elapsed * self.refill_per_sec)
 
     def try_acquire(self, n: int = 1) -> bool:
         """Consume *n* tokens if available; never blocks."""
@@ -389,9 +381,7 @@ class RateLimiter:
             if key not in self._buckets:
                 self._evict_locked()
                 self._buckets[key] = (
-                    TokenBucket(
-                        self.capacity, self.refill_per_sec, clock=self._clock
-                    ),
+                    TokenBucket(self.capacity, self.refill_per_sec, clock=self._clock),
                     self._clock(),
                 )
             bucket, _ = self._buckets[key]
@@ -415,9 +405,7 @@ def constant_time_equals(a: str | bytes, b: str | bytes) -> bool:
 
 def hash_ip(ip: str, salt: str) -> str:
     """Return a keyed, stable hash for an IP so raw addresses are never logged."""
-    digest = hmac.new(
-        salt.encode("utf-8"), ip.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    digest = hmac.new(salt.encode("utf-8"), ip.encode("utf-8"), hashlib.sha256).hexdigest()
     return digest
 
 

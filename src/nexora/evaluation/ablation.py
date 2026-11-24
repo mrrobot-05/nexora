@@ -128,7 +128,9 @@ class RetrievalAblation:
             candidates = []
             chunks = {}
             if self.repo is not None:
-                chunks = {chunk.chunk_id: chunk for chunk in self.repo.get_chunks_by_ids(hybrid_ids)}
+                chunks = {
+                    chunk.chunk_id: chunk for chunk in self.repo.get_chunks_by_ids(hybrid_ids)
+                }
             for chunk_id in hybrid_ids:
                 chunk = chunks.get(chunk_id)
                 if chunk is None:
@@ -146,12 +148,16 @@ class RetrievalAblation:
         if reranker is None or getattr(reranker, "name", None) == "none":
             reranker = get_reranker(self.settings)
         reranked = reranker.rerank(query, candidates)
-        return [getattr(chunk, "chunk_id", "") for chunk in reranked if getattr(chunk, "chunk_id", "")]
+        return [
+            getattr(chunk, "chunk_id", "") for chunk in reranked if getattr(chunk, "chunk_id", "")
+        ]
 
     # --- scoring ----------------------------------------------------------
 
     @staticmethod
-    def _score_ranking(ranking: Sequence[str], relevant: Sequence[str], k_values: Sequence[int]) -> dict[int, _MetricMap]:
+    def _score_ranking(
+        ranking: Sequence[str], relevant: Sequence[str], k_values: Sequence[int]
+    ) -> dict[int, _MetricMap]:
         return {
             k: {
                 "recall@k": metrics.recall_at_k(ranking, relevant, k),
@@ -187,7 +193,7 @@ class RetrievalAblation:
         config: str,
         k_values: Sequence[int],
         key: str,
-    ) -> dict[str, dict[str, dict[str, _MetricMap]]]:
+    ) -> dict[str, dict[str, _MetricMap]]:
         groups: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             values = row[key] or ["unknown"]
@@ -195,7 +201,7 @@ class RetrievalAblation:
                 values = [values]
             for value in values:
                 groups.setdefault(str(value), []).append(row)
-        result: dict[str, dict[str, dict[str, _MetricMap]]] = {}
+        result: dict[str, dict[str, _MetricMap]] = {}
         for name, group in groups.items():
             per_k = self._aggregate(group, config, k_values)
             per_k["cases"] = {"cases": len(group)}
@@ -230,7 +236,10 @@ class RetrievalAblation:
             except Exception as exc:  # noqa: BLE001 - report a reason, never omit the row
                 skipped["hybrid+rerank"] = f"reranker unavailable: {type(exc).__name__}: {exc}"
 
-        timings = {name: 0.0 for name in (*CONFIGURATIONS, "dense_leg", "sparse_leg", "fusion", "rerank", "total")}
+        timings = {
+            name: 0.0
+            for name in (*CONFIGURATIONS, "dense_leg", "sparse_leg", "fusion", "rerank", "total")
+        }
         rows: list[dict[str, Any]] = []
         wall_start = time.perf_counter()
 

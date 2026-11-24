@@ -139,8 +139,7 @@ class NexoraIndexer:
                 "chroma_chunks_after": self.vector_store.count(),
                 "bm25_chunks_after": self.bm25.count(),
                 "consistent": (
-                    self.vector_store.count() == sqlite_count
-                    and self.bm25.count() == sqlite_count
+                    self.vector_store.count() == sqlite_count and self.bm25.count() == sqlite_count
                 ),
             }
         )
@@ -180,9 +179,7 @@ def build_index_stack(
             "discarding incompatible Chroma collection; it will be rebuilt from SQLite",
             extra=exc.details,
         )
-        vector_store = ChromaVectorStore(
-            settings, embedder, reset_on_fingerprint_mismatch=True
-        )
+        vector_store = ChromaVectorStore(settings, embedder, reset_on_fingerprint_mismatch=True)
 
     bm25 = BM25Index(settings)
     bm25.load()  # missing/corrupt/stale files simply trigger a rebuild below

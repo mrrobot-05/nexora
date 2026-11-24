@@ -29,9 +29,32 @@ DEFAULT_QUOTE_WINDOW = 320
 
 # Abbreviations that must not be mistaken for sentence boundaries.
 _ABBREVIATIONS = (
-    "e.g", "i.e", "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "inc", "ltd",
-    "llc", "co", "corp", "vs", "etc", "no", "st", "mt", "fig", "approx",
-    "dept", "u.s", "u.k", "a.m", "p.m",
+    "e.g",
+    "i.e",
+    "dr",
+    "mr",
+    "mrs",
+    "ms",
+    "prof",
+    "sr",
+    "jr",
+    "inc",
+    "ltd",
+    "llc",
+    "co",
+    "corp",
+    "vs",
+    "etc",
+    "no",
+    "st",
+    "mt",
+    "fig",
+    "approx",
+    "dept",
+    "u.s",
+    "u.k",
+    "a.m",
+    "p.m",
 )
 _ABBREV_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(item) for item in _ABBREVIATIONS) + r")\.",
@@ -45,14 +68,77 @@ _TOKEN_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)?", re.UNICODE)
 # Light stop-word list used only for fuzzy content-token comparison.
 _STOPWORDS = frozenset(
     {
-        "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "can",
-        "could", "did", "do", "does", "for", "from", "had", "has", "have", "he",
-        "her", "his", "how", "i", "if", "in", "into", "is", "it", "its", "may",
-        "might", "more", "most", "must", "not", "of", "on", "or", "our", "out",
-        "she", "should", "so", "than", "that", "the", "their", "them", "then",
-        "there", "these", "they", "this", "those", "to", "was", "we", "were",
-        "what", "when", "where", "which", "who", "why", "will", "with", "would",
-        "you", "your",
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "his",
+        "how",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "may",
+        "might",
+        "more",
+        "most",
+        "must",
+        "not",
+        "of",
+        "on",
+        "or",
+        "our",
+        "out",
+        "she",
+        "should",
+        "so",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "would",
+        "you",
+        "your",
     }
 )
 
@@ -248,9 +334,7 @@ def verify_quote(
     jaccard = len(q_shingles & c_shingles) / len(union) if union else 0.0
     score = max(containment, jaccard)
     if score >= fuzzy_threshold:
-        method: Literal["fuzzy", "none"] = (
-            "fuzzy" if score >= fuzzy_threshold else "none"
-        )
+        method: Literal["fuzzy", "none"] = "fuzzy" if score >= fuzzy_threshold else "none"
         return QuoteMatch(True, method, round(score, 4))
     return QuoteMatch(False, "none", round(score, 4))
 
@@ -297,13 +381,9 @@ def parse_citations(answer: str, passages: Sequence[RetrievedChunk]) -> Citation
     )
 
 
-def quote_match_ratio(
-    citations: Iterable[Citation], passages: Iterable[RetrievedChunk]
-) -> float:
+def quote_match_ratio(citations: Iterable[Citation], passages: Iterable[RetrievedChunk]) -> float:
     """Fraction of citations whose quote matches *its own* cited chunk."""
-    by_chunk_id: Mapping[str, str] = {
-        passage.chunk_id: passage.text for passage in passages
-    }
+    by_chunk_id: Mapping[str, str] = {passage.chunk_id: passage.text for passage in passages}
     items = list(citations)
     if not items:
         return 0.0
@@ -390,9 +470,7 @@ def validate_answer(
             for citation in parsed.citations
             if verify_quote(
                 citation.quote,
-                next(
-                    (p.text for p in passages if p.chunk_id == citation.chunk_id), ""
-                ),
+                next((p.text for p in passages if p.chunk_id == citation.chunk_id), ""),
             ).matched
         )
         reasons.append(

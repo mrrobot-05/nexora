@@ -392,9 +392,7 @@ class BaseHTTPProvider(ABC):
         """Hook for provider-specific errors carried in an otherwise HTTP-200 body."""
         return None
 
-    def _raise_for_status(
-        self, response: httpx.Response, body: Any, *, started: float
-    ) -> None:
+    def _raise_for_status(self, response: httpx.Response, body: Any, *, started: float) -> None:
         """Map an HTTP status to the typed error taxonomy (no provider retries here)."""
         status = response.status_code
         delay = self._retry_after(response, body)

@@ -25,8 +25,7 @@ from nexora.llm.providers import (
 )
 
 GEMINI_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/"
-    "gemini-2.0-flash:generateContent"
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
 )
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -224,7 +223,9 @@ async def test_openrouter_headers_json_format_and_content_parts(configured, monk
 @pytest.mark.asyncio
 async def test_openrouter_omits_response_format_when_unsupported(configured):
     with respx.mock(assert_all_called=False) as mocked:
-        route = mocked.post(OPENROUTER_URL).mock(return_value=httpx.Response(200, json=_openai_ok()))
+        route = mocked.post(OPENROUTER_URL).mock(
+            return_value=httpx.Response(200, json=_openai_ok())
+        )
         provider = OpenRouterProvider(configured)
         provider.supports_json = False
         await provider.complete([Message(role="user", content="hello")], response_format="json")

@@ -37,9 +37,7 @@ def health(request: Request) -> JSONResponse:
     if state.router is not None:
         available = list(state.router.registry.available())
     else:
-        available = [
-            name for name, can_use in settings.provider_availability().items() if can_use
-        ]
+        available = [name for name, can_use in settings.provider_availability().items() if can_use]
     embedder = getattr(state.embedder, "name", None) or settings.embedding_backend
     payload = HealthResponse(
         status="ok" if ok else "degraded",
@@ -49,9 +47,7 @@ def health(request: Request) -> JSONResponse:
         embedder=str(embedder),
         llm={"primary": settings.llm_primary, "available": available},
     )
-    return JSONResponse(
-        status_code=200 if ok else 503, content=payload.model_dump(mode="json")
-    )
+    return JSONResponse(status_code=200 if ok else 503, content=payload.model_dump(mode="json"))
 
 
 def _providers(request: Request) -> list[ProviderStatus]:
@@ -88,8 +84,9 @@ def _index_info(request: Request) -> IndexInfo:
     state = get_state(request)
     if state.indexer is not None:
         stats = state.indexer.stats()
+        raw_chunks = stats.get("sqlite_chunks")
         return IndexInfo(
-            chunks=int(stats.get("sqlite_chunks") or 0),
+            chunks=raw_chunks if isinstance(raw_chunks, int) else 0,
             documents=int(get_repo(request).document_stats()["documents"]),
             embedder=str(stats.get("embedder") or state.settings.embedding_backend),
             fingerprint=str(stats.get("fingerprint") or ""),

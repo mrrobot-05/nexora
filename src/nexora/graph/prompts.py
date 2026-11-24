@@ -45,7 +45,7 @@ SYSTEM_ANSWER = (
     "3. Cite every factual sentence with an inline marker [n], where n is the exact "
     "number of the passage that supports it.\n"
     "4. When you quote, copy the text verbatim inside double quotes immediately "
-    "after the marker, for example: [1] \"exact words from the passage\".\n"
+    'after the marker, for example: [1] "exact words from the passage".\n'
     "5. If the passages do not answer the question, reply with EXACTLY this sentence "
     "and nothing else: I don't have enough reliable evidence in the provided "
     "documents to answer that.\n"
@@ -53,8 +53,7 @@ SYSTEM_ANSWER = (
     "7. Keep the answer under about 180 words unless the question explicitly asks "
     "for a list.\n"
     "8. Never invent a passage number, a quote or a source.\n"
-    "\n"
-    + SYSTEM_HARDENING
+    "\n" + SYSTEM_HARDENING
 )
 
 SYSTEM_GRADE = (
@@ -216,8 +215,7 @@ def build_rewrite_prompt(query: str, weak_passages: list[RetrievedChunk]) -> lis
         {"rewritten_queries": ["alternative one", "alternative two"]}
     """
     hints = "\n".join(
-        f"- {passage.filename} / {passage.section or '-'}: "
-        + " ".join(passage.text.split())[:240]
+        f"- {passage.filename} / {passage.section or '-'}: " + " ".join(passage.text.split())[:240]
         for passage in weak_passages[:3]
     )
     user = (

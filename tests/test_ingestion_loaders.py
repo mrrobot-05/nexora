@@ -55,9 +55,7 @@ def test_pdf_loader_extracts_pages_and_heading(tmp_path: Path) -> None:
     doc = fitz.open()
     page = doc.new_page()
     page.insert_text((72, 72), "Warranty Policy", fontsize=24)
-    page.insert_text(
-        (72, 120), "The warranty lasts 12 months from purchase.", fontsize=11
-    )
+    page.insert_text((72, 120), "The warranty lasts 12 months from purchase.", fontsize=11)
     page2 = doc.new_page()
     page2.insert_text((72, 72), "Refunds are allowed within 30 days.", fontsize=11)
     doc.save(str(path))
@@ -169,9 +167,7 @@ def test_html_loader_extracts_title_headings_and_drops_scripts(tmp_path: Path) -
 
 def test_text_loader_encoding_fallback_and_normalization(tmp_path: Path) -> None:
     path = tmp_path / "latin.txt"
-    path.write_bytes(
-        b"Caf\xe9 policy.\x00\n\n\n\n\nRefunds: 30 days.\n\tTabbed text."
-    )
+    path.write_bytes(b"Caf\xe9 policy.\x00\n\n\n\n\nRefunds: 30 days.\n\tTabbed text.")
     loaded = load_document(path)
     assert "Café" in loaded.text
     assert "\x00" not in loaded.text

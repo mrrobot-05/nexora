@@ -301,7 +301,11 @@ class NexoraClient:
     @staticmethod
     def _fallback_message(response: httpx.Response) -> str:
         body = (response.text or "").strip()
-        return (body[:300] + "...") if len(body) > 300 else (body or response.reason_phrase or "HTTP error")
+        return (
+            (body[:300] + "...")
+            if len(body) > 300
+            else (body or response.reason_phrase or "HTTP error")
+        )
 
     def _raise_for_error(self, response: httpx.Response) -> None:
         if response.status_code < 400:
@@ -462,9 +466,7 @@ class NexoraClient:
 
     def list_traces(self, limit: int = 20) -> list[TraceSummary]:
         """GET /api/v1/traces?limit=N."""
-        payload = _as_mapping(
-            self._request("GET", f"{API_V1}/traces", params={"limit": limit})
-        )
+        payload = _as_mapping(self._request("GET", f"{API_V1}/traces", params={"limit": limit}))
         return [TraceSummary.from_dict(item) for item in _as_list(payload.get("items"))]
 
     def get_trace(self, trace_id: str) -> dict[str, Any]:

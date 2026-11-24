@@ -99,9 +99,7 @@ def test_stack_factory_recovers_from_fingerprint_drift(stack, seeded, tmp_settin
     indexer, retriever = stack
     assert indexer.stats()["sqlite_chunks"] > 0
     # Build a foreign-fingerprint collection over the same persisted directory.
-    foreign = ChromaVectorStore(
-        tmp_settings, HashEmbedder(512), reset_on_fingerprint_mismatch=True
-    )
+    foreign = ChromaVectorStore(tmp_settings, HashEmbedder(512), reset_on_fingerprint_mismatch=True)
     foreign.upsert(seeded[0].chunks)
     foreign.close()
 

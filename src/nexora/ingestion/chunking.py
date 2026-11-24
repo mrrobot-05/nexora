@@ -189,9 +189,7 @@ def chunk_document(
             )
             tail = _tail_tokens(current, overlap)
             next_chunk = _join(_trim_seed(tail, piece, chunk_size), piece)
-            current = (
-                next_chunk if count_tokens(next_chunk) <= chunk_size else piece
-            )
+            current = next_chunk if count_tokens(next_chunk) <= chunk_size else piece
 
         if current:
             page_chunks.append(

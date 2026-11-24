@@ -247,7 +247,9 @@ class LLMRouter:
         self._clock = clock or time.monotonic
         # Explicit ``cache`` may be an empty/disabled cache: never use truthiness.
         self._cache = (
-            cache if cache is not None else ResponseCache(self.settings.llm_cache_enabled, clock=self._clock)
+            cache
+            if cache is not None
+            else ResponseCache(self.settings.llm_cache_enabled, clock=self._clock)
         )
         self._concurrency = max(1, int(concurrency))
         self._semaphores: dict[str, asyncio.Semaphore] = {}
@@ -449,7 +451,9 @@ class LLMRouter:
                             if self.last_error
                             else "none",
                         )
-                    degraded = isinstance(response.raw, dict) and response.raw.get("degraded") is True
+                    degraded = (
+                        isinstance(response.raw, dict) and response.raw.get("degraded") is True
+                    )
                     self._successes[name] = self._successes.get(name, 0) + 1
                     self._stats["successes"] += 1
                     if not degraded:

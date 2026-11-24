@@ -123,8 +123,12 @@ def test_summarise_validation() -> None:
 
 
 def test_provider_tone() -> None:
-    assert provider_tone({"available": True, "healthy": True, "cooldown_remaining_s": 0}) == "success"
-    assert provider_tone({"available": True, "healthy": True, "cooldown_remaining_s": 12}) == "warning"
+    assert (
+        provider_tone({"available": True, "healthy": True, "cooldown_remaining_s": 0}) == "success"
+    )
+    assert (
+        provider_tone({"available": True, "healthy": True, "cooldown_remaining_s": 12}) == "warning"
+    )
     assert provider_tone({"available": True, "healthy": False}) == "warning"
     assert provider_tone({"available": False, "healthy": False}) == "neutral"
     assert provider_tone({}) == "neutral"
@@ -137,6 +141,6 @@ def test_app_source_parses_and_uses_no_experimental_apis() -> None:
     assert "st.experimental_" not in source
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            assert not (
-                node.value.id == "st" and node.attr.startswith("experimental_")
-            ), f"removed experimental API: st.{node.attr}"
+            assert not (node.value.id == "st" and node.attr.startswith("experimental_")), (
+                f"removed experimental API: st.{node.attr}"
+            )

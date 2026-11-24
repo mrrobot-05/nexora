@@ -42,6 +42,8 @@ class AppState:
     trace_store: TraceStore | None = None
     rate_limiter: RateLimiter | None = None
     embedder: Any | None = None
+    eval_jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    eval_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     started_at: float = field(default_factory=time.time)
 
 
@@ -121,11 +123,12 @@ def close_state(state: AppState | None) -> None:
             store.close()
 
     graph = state.graph
-    with suppress(Exception):
-        owned_db = getattr(graph, "_owned_db", None)
-        if owned_db is not None:
-            owned_db.close()
-            graph._owned_db = None
+    if graph is not None:
+        with suppress(Exception):
+            owned_db = getattr(graph, "_owned_db", None)
+            if owned_db is not None:
+                owned_db.close()
+                graph._owned_db = None
 
     router = state.router
     with suppress(Exception):

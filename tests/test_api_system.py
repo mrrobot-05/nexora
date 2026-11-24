@@ -72,7 +72,13 @@ def test_system_info_shape_and_key_redaction(api_settings_factory, api_client_fa
     assert response.status_code == 200
     body = response.json()
     assert set(body) == {
-        "app", "version", "environment", "settings", "providers", "index", "storage",
+        "app",
+        "version",
+        "environment",
+        "settings",
+        "providers",
+        "index",
+        "storage",
     }
     assert body["settings"]["gemini_api_key"] == "set"
     assert SECRET not in response.text
@@ -85,8 +91,14 @@ def test_system_info_providers_are_provider_status_shapes(api):
     providers = client.get("/api/v1/system/info").json()["providers"]
     assert providers
     assert all(
-        set(item) == {
-            "name", "available", "healthy", "cooldown_remaining_s", "failures", "successes",
+        set(item)
+        == {
+            "name",
+            "available",
+            "healthy",
+            "cooldown_remaining_s",
+            "failures",
+            "successes",
         }
         for item in providers
     )
@@ -101,7 +113,11 @@ def test_system_stats_empty_shape(api):
     assert set(body) == {"documents", "chunks", "queries", "providers"}
     assert set(body["documents"]) == {"total", "ready", "failed", "processing"}
     assert set(body["queries"]) == {
-        "total", "abstained", "abstain_rate", "p50_latency_ms", "p95_latency_ms",
+        "total",
+        "abstained",
+        "abstain_rate",
+        "p50_latency_ms",
+        "p95_latency_ms",
         "avg_confidence",
     }
     assert body["queries"]["total"] == 0

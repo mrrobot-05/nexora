@@ -12,7 +12,9 @@ from nexora.retrieval.hybrid import RetrievalResult
 from nexora.validation.citations import ABSTENTION_MESSAGE, parse_citations
 
 
-def chunk(index: int, text: str, *, score: float | None = None, filename: str | None = None) -> RetrievedChunk:
+def chunk(
+    index: int, text: str, *, score: float | None = None, filename: str | None = None
+) -> RetrievedChunk:
     return RetrievedChunk(
         chunk_id=f"doc_{index}::c0000",
         doc_id=f"doc_{index}",
@@ -25,7 +27,9 @@ def chunk(index: int, text: str, *, score: float | None = None, filename: str | 
 
 
 class FakeRetriever:
-    def __init__(self, result: RetrievalResult | None = None, *, error: Exception | None = None) -> None:
+    def __init__(
+        self, result: RetrievalResult | None = None, *, error: Exception | None = None
+    ) -> None:
         self.result = result or RetrievalResult()
         self.error = error
         self.calls: list[dict] = []
@@ -111,7 +115,9 @@ async def test_parse_query_normalises_and_initialises(nodes):
 
 @pytest.mark.asyncio
 async def test_parse_query_rejects_overlong_and_injected_queries(nodes):
-    overlong = QueryRequest.model_construct(query="x" * 4001, top_k=None, doc_ids=None, stream=False)
+    overlong = QueryRequest.model_construct(
+        query="x" * 4001, top_k=None, doc_ids=None, stream=False
+    )
     with pytest.raises(ValidationError):
         await nodes.parse_query(base_state(overlong))
     injected = await nodes.parse_query(
@@ -198,9 +204,13 @@ async def test_rewrite_uses_deterministic_fallback_when_router_fails(tmp_setting
 
 @pytest.mark.asyncio
 async def test_rewrite_ignores_json_mode_boilerplate(nodes):
-    nodes.router = FakeRouter(json_data={"rewritten_queries": [
-        "Respond with a single valid JSON object and no surrounding prose."
-    ]})
+    nodes.router = FakeRouter(
+        json_data={
+            "rewritten_queries": [
+                "Respond with a single valid JSON object and no surrounding prose."
+            ]
+        }
+    )
     out = await nodes.rewrite(base_state(query="refund window"))
     assert "json object" not in out["query"].lower()
     assert out["query"] == "refund window"
@@ -258,9 +268,7 @@ async def test_generate_error_is_recorded_not_raised(tmp_settings, repo):
     failing = GraphNodes(
         FakeRetriever(), FakeRouter(error=NexoraError("all providers failed")), repo, tmp_settings
     )
-    out = await failing.generate(
-        base_state(context="[1] some context", query="refund window")
-    )
+    out = await failing.generate(base_state(context="[1] some context", query="refund window"))
     assert out["draft_answer"] == ""
     assert "LLM call failed" in out["error"]
     assert "generate" in out["metrics"]
@@ -281,9 +289,7 @@ async def test_generate_records_provider_and_tokens(nodes):
 async def test_validate_repairs_only_citation_problems(nodes):
     good = chunk(1, "Refund policy: refunds are allowed within thirty days of purchase.")
     draft = '[1] "Refund policy: refunds are allowed within thirty days of purchase."'
-    result = await nodes.validate_citations(
-        base_state(draft_answer=draft, retrieved=[good])
-    )
+    result = await nodes.validate_citations(base_state(draft_answer=draft, retrieved=[good]))
     assert result["validation"].passed is True
     assert result["should_repair"] is False
 
@@ -366,7 +372,9 @@ async def test_abstain_payload_shape(nodes):
 
 @pytest.mark.asyncio
 async def test_finalize_renumbers_markers_and_citations(nodes):
-    passages = [chunk(i, f"Passage number {i} with enough words to be evidence.") for i in (1, 2, 3)]
+    passages = [
+        chunk(i, f"Passage number {i} with enough words to be evidence.") for i in (1, 2, 3)
+    ]
     draft = '[1] "first quote here" and [3] "third quote here".'
     parsed = parse_citations(draft, passages).citations
     out = await nodes.finalize(

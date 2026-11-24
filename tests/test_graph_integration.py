@@ -135,8 +135,15 @@ def test_trace_is_persisted_with_node_metrics(graph_stack, repo):
     graph_trace = stored["graph_trace"]
     assert graph_trace["trace_id"] == response.trace_id
     metrics = graph_trace["metrics"]
-    for node in ("parse_query", "retrieve", "grade", "build_context", "generate",
-                 "validate_citations", "finalize"):
+    for node in (
+        "parse_query",
+        "retrieve",
+        "grade",
+        "build_context",
+        "generate",
+        "validate_citations",
+        "finalize",
+    ):
         assert node in metrics
     assert "llm" in metrics and metrics["llm"]["provider"] == "mock"
     assert graph_trace["rewritten_queries"] == []

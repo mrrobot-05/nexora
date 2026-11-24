@@ -105,6 +105,7 @@ def client():
 
 # --- Stage 7 API fixtures (additive; the fixtures above are unchanged) -----
 
+
 @pytest.fixture
 def api_settings_factory(tmp_path: Path):
     """Build isolated test-mode Settings; every call gets its own data dir."""
@@ -160,8 +161,12 @@ def api_client_factory(api_settings_factory):
     created: list = []
 
     def make(
-        *, settings=None, state=None, build: bool = True,
-        raise_server_exceptions: bool = True, **overrides
+        *,
+        settings=None,
+        state=None,
+        build: bool = True,
+        raise_server_exceptions: bool = True,
+        **overrides,
     ):
         cfg = settings or api_settings_factory(**overrides)
         app_state = state if state is not None else (build_state(cfg) if build else None)

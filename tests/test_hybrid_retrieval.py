@@ -115,9 +115,7 @@ def test_doc_ids_filter_and_top_k(stack, ingested):
     _, retriever = stack
     filtered = retriever.retrieve("refund", doc_ids=[ingested["cooking"].doc_id])
     assert filtered.chunks
-    assert {chunk.doc_id for chunk in filtered.chunks} == {
-        ingested["cooking"].doc_id
-    }
+    assert {chunk.doc_id for chunk in filtered.chunks} == {ingested["cooking"].doc_id}
     assert retriever.retrieve("refund", doc_ids=[]).chunks == []
 
     truncated = retriever.retrieve("refund", top_k=1)

@@ -27,13 +27,13 @@ class _NexoraModel(BaseModel):
 class Chunk(_NexoraModel):
     """A contiguous, embedded unit of a document, carrying full provenance."""
 
-    chunk_id: str                 # stable: new_chunk_id(doc_id, chunk_index)
-    doc_id: str                   # owning document
-    text: str                     # untrusted document text
-    page: int | None = None       # 1-based page number; None for flat formats
-    section: str | None = None    # heading/section path if detectable
-    chunk_index: int              # 0-based order within the document
-    token_count: int              # token count under the configured tokenizer
+    chunk_id: str  # stable: new_chunk_id(doc_id, chunk_index)
+    doc_id: str  # owning document
+    text: str  # untrusted document text
+    page: int | None = None  # 1-based page number; None for flat formats
+    section: str | None = None  # heading/section path if detectable
+    chunk_index: int  # 0-based order within the document
+    token_count: int  # token count under the configured tokenizer
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -41,12 +41,12 @@ class DocumentMeta(_NexoraModel):
     """Metadata row for an uploaded document."""
 
     doc_id: str
-    filename: str                 # sanitized, never a raw path
-    sha256: str                   # used for dedupe
+    filename: str  # sanitized, never a raw path
+    sha256: str  # used for dedupe
     mime: str
     size_bytes: int
     pages: int
-    chunks: int                   # stored in SQLite as ``chunk_count``
+    chunks: int  # stored in SQLite as ``chunk_count``
     status: DocumentStatus = "pending"
     created_at: datetime
     tags: list[str] = Field(default_factory=list)
@@ -58,8 +58,8 @@ class RetrievedChunk(_NexoraModel):
     chunk_id: str
     doc_id: str
     text: str
-    score: float                  # fused RRF score used for final ordering
-    dense_score: float | None = None   # raw Chroma similarity (higher = better)
+    score: float  # fused RRF score used for final ordering
+    dense_score: float | None = None  # raw Chroma similarity (higher = better)
     sparse_score: float | None = None  # raw BM25 score
     page: int | None = None
     section: str | None = None
@@ -69,12 +69,12 @@ class RetrievedChunk(_NexoraModel):
 class Citation(_NexoraModel):
     """A numbered source reference embedded in an answer."""
 
-    index: int                    # 1-based marker as rendered in the answer, e.g. [1]
+    index: int  # 1-based marker as rendered in the answer, e.g. [1]
     chunk_id: str
     doc_id: str
     filename: str
     page: int | None = None
-    quote: str                    # verbatim excerpt that supports the claim
+    quote: str  # verbatim excerpt that supports the claim
 
 
 class ValidationResult(_NexoraModel):
@@ -82,7 +82,7 @@ class ValidationResult(_NexoraModel):
 
     passed: bool
     citation_parse_ok: bool = True
-    quote_match_ratio: float = 0.0        # fraction of quotes verified
+    quote_match_ratio: float = 0.0  # fraction of quotes verified
     unsupported_claim_ratio: float = 0.0  # fraction of claims lacking evidence
     injection_detected: bool = False
     reasons: list[str] = Field(default_factory=list)
@@ -93,7 +93,7 @@ class AnswerPayload(_NexoraModel):
 
     answer: str
     citations: list[Citation] = Field(default_factory=list)
-    confidence: float = 0.0       # 0..1 heuristic from retrieval + validation
+    confidence: float = 0.0  # 0..1 heuristic from retrieval + validation
     abstained: bool = False
     validation: ValidationResult = Field(default_factory=lambda: ValidationResult(passed=True))
     trace_id: str
@@ -103,9 +103,9 @@ class QueryRequest(_NexoraModel):
     """Public request shape for POST /api/v1/query."""
 
     query: str = Field(min_length=1, max_length=4000)
-    top_k: int | None = None      # overrides settings.final_top_k when provided
+    top_k: int | None = None  # overrides settings.final_top_k when provided
     doc_ids: list[str] | None = None  # optional retrieval filter
-    stream: bool = False          # v1 returns the complete payload only
+    stream: bool = False  # v1 returns the complete payload only
 
 
 class QueryResponse(_NexoraModel):

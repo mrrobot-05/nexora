@@ -72,7 +72,10 @@ async def upload_document(
                 if size + len(block) > limit:
                     raise PayloadTooLargeError(
                         "file exceeds the configured upload size limit",
-                        details={"size_bytes": size + len(block), "limit_mb": settings.max_upload_mb},
+                        details={
+                            "size_bytes": size + len(block),
+                            "limit_mb": settings.max_upload_mb,
+                        },
                     )
                 if len(head) < 4096:
                     head += block[: 4096 - len(head)]
@@ -109,9 +112,7 @@ def list_documents(
     items = repo.list_documents(status=status, limit=limit, offset=offset)
     stats = repo.document_stats()
     total = (
-        int(stats["by_status"].get(status, 0))
-        if status is not None
-        else int(stats["documents"])
+        int(stats["by_status"].get(status, 0)) if status is not None else int(stats["documents"])
     )
     return DocumentListResponse(items=items, total=total, limit=limit, offset=offset)
 

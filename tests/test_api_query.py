@@ -17,9 +17,7 @@ WARRANTY_TEXT = (
 
 
 def _ingest(client, name: str, content: bytes) -> str:
-    response = client.post(
-        "/api/v1/documents", files={"file": (name, content, "text/plain")}
-    )
+    response = client.post("/api/v1/documents", files={"file": (name, content, "text/plain")})
     assert response.status_code == 201, response.text
     return response.json()["document"]["doc_id"]
 
@@ -37,8 +35,13 @@ def test_query_shape_and_citations(api):
     assert response.status_code == 200, response.text
     body = response.json()
     assert set(body) == {
-        "answer", "citations", "confidence", "abstained", "validation",
-        "trace_id", "latency_ms",
+        "answer",
+        "citations",
+        "confidence",
+        "abstained",
+        "validation",
+        "trace_id",
+        "latency_ms",
     }
     assert body["answer"]
     assert body["abstained"] is False
@@ -47,11 +50,20 @@ def test_query_shape_and_citations(api):
     assert body["confidence"] > 0
     assert body["latency_ms"] > 0
     assert set(body["validation"]) == {
-        "passed", "citation_parse_ok", "quote_match_ratio",
-        "unsupported_claim_ratio", "injection_detected", "reasons",
+        "passed",
+        "citation_parse_ok",
+        "quote_match_ratio",
+        "unsupported_claim_ratio",
+        "injection_detected",
+        "reasons",
     }
     assert set(body["citations"][0]) == {
-        "index", "chunk_id", "doc_id", "filename", "page", "quote",
+        "index",
+        "chunk_id",
+        "doc_id",
+        "filename",
+        "page",
+        "quote",
     }
 
 
@@ -79,9 +91,7 @@ def test_doc_ids_filter_is_respected(api):
     client, _ = api
     policy_id = _ingest(client, "policy.txt", POLICY_TEXT)
     _ingest(client, "warranty.txt", WARRANTY_TEXT)
-    response = client.post(
-        "/api/v1/query", json={"query": "refund", "doc_ids": [policy_id]}
-    )
+    response = client.post("/api/v1/query", json={"query": "refund", "doc_ids": [policy_id]})
     assert response.status_code == 200
     citations = response.json()["citations"]
     assert citations
@@ -91,9 +101,7 @@ def test_doc_ids_filter_is_respected(api):
 def test_unknown_doc_id_filter_abstains_without_500(api):
     client, _ = api
     _ingest(client, "policy.txt", POLICY_TEXT)
-    response = client.post(
-        "/api/v1/query", json={"query": "refund", "doc_ids": ["doc_not_real"]}
-    )
+    response = client.post("/api/v1/query", json={"query": "refund", "doc_ids": ["doc_not_real"]})
     assert response.status_code == 200
     assert response.json()["abstained"] is True
     assert response.json()["citations"] == []
@@ -122,9 +130,7 @@ def test_provider_outage_is_200_abstention(api, monkeypatch):
 def test_stream_flag_is_accepted_but_returns_complete_payload(api):
     client, _ = api
     _ingest(client, "policy.txt", POLICY_TEXT)
-    response = client.post(
-        "/api/v1/query", json={"query": "refund", "stream": True, "top_k": 3}
-    )
+    response = client.post("/api/v1/query", json={"query": "refund", "stream": True, "top_k": 3})
     assert response.status_code == 200
     assert response.json()["answer"]
 
@@ -141,23 +147,33 @@ def test_query_persists_trace_and_lists_it(api):
     assert rows and rows[0]["query"] == "refund window"
     assert rows[0]["abstained"] is False
     assert set(rows[0]) == {
-        "trace_id", "query", "abstained", "confidence", "latency_ms",
-        "provider", "model", "created_at",
+        "trace_id",
+        "query",
+        "abstained",
+        "confidence",
+        "latency_ms",
+        "provider",
+        "model",
+        "created_at",
     }
 
 
 def test_trace_detail_shape(api):
     client, _ = api
     _ingest(client, "policy.txt", POLICY_TEXT)
-    trace_id = client.post(
-        "/api/v1/query", json={"query": "refund window"}
-    ).json()["trace_id"]
+    trace_id = client.post("/api/v1/query", json={"query": "refund window"}).json()["trace_id"]
     response = client.get(f"/api/v1/traces/{trace_id}")
     assert response.status_code == 200
     body = response.json()
     assert set(body) == {
-        "trace_id", "query", "answer", "citations", "validation", "graph",
-        "metrics", "created_at",
+        "trace_id",
+        "query",
+        "answer",
+        "citations",
+        "validation",
+        "graph",
+        "metrics",
+        "created_at",
     }
     assert body["query"] == "refund window"
     assert body["answer"]

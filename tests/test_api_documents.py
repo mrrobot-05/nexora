@@ -42,15 +42,25 @@ def test_upload_txt_returns_201_with_document_shape(api):
     assert doc["doc_id"].startswith("doc_")
     assert doc["sha256"] and len(doc["sha256"]) == 64
     assert set(doc) == {
-        "doc_id", "filename", "sha256", "mime", "size_bytes", "pages",
-        "chunks", "status", "created_at", "tags",
+        "doc_id",
+        "filename",
+        "sha256",
+        "mime",
+        "size_bytes",
+        "pages",
+        "chunks",
+        "status",
+        "created_at",
+        "tags",
     }
 
 
 def test_upload_markdown(api):
     client, _ = api
     response = _upload(
-        client, "notes.md", b"# Refunds\n\nThe refund window is 30 days from purchase.",
+        client,
+        "notes.md",
+        b"# Refunds\n\nThe refund window is 30 days from purchase.",
         mime="text/markdown",
     )
     assert response.status_code == 201, response.text
@@ -59,7 +69,9 @@ def test_upload_markdown(api):
 
 def test_upload_real_pdf(api, sample_pdf_file: Path):
     client, _ = api
-    response = _upload(client, sample_pdf_file.name, sample_pdf_file.read_bytes(), mime="application/pdf")
+    response = _upload(
+        client, sample_pdf_file.name, sample_pdf_file.read_bytes(), mime="application/pdf"
+    )
     assert response.status_code == 201, response.text
     doc = response.json()["document"]
     assert doc["mime"] == "application/pdf"
@@ -89,7 +101,10 @@ def test_duplicate_upload_returns_200_with_dedupe(api):
 def test_list_documents_pagination_and_total(api):
     client, _ = api
     for index in range(3):
-        assert _upload(client, f"policy-{index}.txt", POLICY_TEXT + str(index).encode()).status_code == 201
+        assert (
+            _upload(client, f"policy-{index}.txt", POLICY_TEXT + str(index).encode()).status_code
+            == 201
+        )
     first = client.get("/api/v1/documents", params={"limit": 2, "offset": 0})
     second = client.get("/api/v1/documents", params={"limit": 2, "offset": 2})
     assert first.status_code == second.status_code == 200
@@ -205,13 +220,22 @@ def test_chunks_endpoint_shape_and_pagination(api):
     assert set(body) == {"items", "total"}
     assert body["total"] >= 1 and len(body["items"]) == 1
     assert set(body["items"][0]) == {
-        "chunk_id", "doc_id", "text", "page", "section", "chunk_index",
-        "token_count", "metadata",
+        "chunk_id",
+        "doc_id",
+        "text",
+        "page",
+        "section",
+        "chunk_index",
+        "token_count",
+        "metadata",
     }
     assert body["items"][0]["doc_id"] == doc_id
-    assert client.get(
-        f"/api/v1/documents/{doc_id}/chunks", params={"limit": 1, "offset": 99}
-    ).json()["items"] == []
+    assert (
+        client.get(f"/api/v1/documents/{doc_id}/chunks", params={"limit": 1, "offset": 99}).json()[
+            "items"
+        ]
+        == []
+    )
 
 
 def test_chunks_unknown_document_404(api):

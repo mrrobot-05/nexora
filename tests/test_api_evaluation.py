@@ -109,9 +109,7 @@ def test_dataset_summary_has_48_cases_and_breakdowns(api):
     response = client.get("/api/v1/evaluation/dataset")
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {
-        "path", "cases", "by_difficulty", "by_tag", "by_document", "ids_sample"
-    }
+    assert set(body) == {"path", "cases", "by_difficulty", "by_tag", "by_document", "ids_sample"}
     assert body["cases"] == 48
     assert body["by_difficulty"] == {"easy": 12, "medium": 14, "hard": 22}
     assert sum(body["by_tag"].values()) >= 48
@@ -133,9 +131,7 @@ def test_missing_dataset_returns_404_not_500(api, monkeypatch):
 
 def test_post_run_returns_202_with_well_formed_run_id(api):
     client, _ = api
-    response = client.post(
-        "/api/v1/evaluation/run", json={"name": "smoke", "limit": 3}
-    )
+    response = client.post("/api/v1/evaluation/run", json={"name": "smoke", "limit": 3})
     assert response.status_code == 202, response.text
     body = response.json()
     assert set(body) == {"run_id", "status", "started_at"}
@@ -168,8 +164,16 @@ def test_running_detail_is_empty_until_finished(api, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert set(body) == {
-        "run_id", "status", "name", "dataset", "cases", "created_at",
-        "duration_ms", "metrics", "per_item", "error",
+        "run_id",
+        "status",
+        "name",
+        "dataset",
+        "cases",
+        "created_at",
+        "duration_ms",
+        "metrics",
+        "per_item",
+        "error",
     }
     assert body["status"] == "running"
     assert body["metrics"] == {}
@@ -215,9 +219,9 @@ def test_completed_job_remains_queryable(api):
 
 def test_list_payload_is_accepted_by_frontend_evalrun(api):
     client, _ = api
-    run_id = client.post(
-        "/api/v1/evaluation/run", json={"name": "ui-contract", "limit": 3}
-    ).json()["run_id"]
+    run_id = client.post("/api/v1/evaluation/run", json={"name": "ui-contract", "limit": 3}).json()[
+        "run_id"
+    ]
     _wait(client, run_id)
     items = client.get("/api/v1/evaluation/runs").json()["items"]
     parsed = [EvalRun.from_dict(item) for item in items]

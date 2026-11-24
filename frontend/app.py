@@ -258,7 +258,9 @@ def _health_state(health: dict[str, Any] | None) -> tuple[str, str, str]:
         f"v{health.get('version', '0.1.0')} · {health.get('documents', 0)} documents · "
         f"{health.get('chunks', 0)} chunks · embedder: {health.get('embedder', 'unknown')}"
     )
-    available = health.get("llm", {}).get("available", []) if isinstance(health.get("llm"), dict) else []
+    available = (
+        health.get("llm", {}).get("available", []) if isinstance(health.get("llm"), dict) else []
+    )
     if available:
         detail += f" · LLM: {', '.join(str(item) for item in available)}"
     return "Online", "green", detail
@@ -277,7 +279,7 @@ def render_sidebar(
     version = (health or {}).get("version") or getattr(info, "version", "") or "0.1.0"
     st.sidebar.markdown(
         '<div class="nx-brand"><span class="nx-brand-mark">◈</span>'
-        f"<span>Nexora</span><span class=\"nx-version\">v{html.escape(str(version))}</span></div>",
+        f'<span>Nexora</span><span class="nx-version">v{html.escape(str(version))}</span></div>',
         unsafe_allow_html=True,
     )
     label, colour, reason = _health_state(health)
@@ -405,9 +407,7 @@ def render_ask_tab(client: NexoraClient, documents: list[Any]) -> None:
     with st.container(border=True):
         top_column, filter_column = st.columns([1, 3])
         top_column.slider("Top-k results", min_value=1, max_value=20, key="nx_top_k")
-        label_to_id = {
-            f"{doc.filename} · {doc.doc_id[:8]}": doc.doc_id for doc in documents
-        }
+        label_to_id = {f"{doc.filename} · {doc.doc_id[:8]}": doc.doc_id for doc in documents}
         selected = filter_column.multiselect(
             "Filter documents",
             options=list(label_to_id),
@@ -453,7 +453,9 @@ def _upload_constraints(info: Any | None) -> tuple[list[str], int]:
     extensions = (
         raw_extensions.split(",") if isinstance(raw_extensions, str) else list(raw_extensions)
     )
-    allowed = sorted({str(item).strip().lstrip(".").lower() for item in extensions if str(item).strip()})
+    allowed = sorted(
+        {str(item).strip().lstrip(".").lower() for item in extensions if str(item).strip()}
+    )
     try:
         max_mb = int(settings.get("max_upload_mb", 25))
     except (TypeError, ValueError):
@@ -542,14 +544,11 @@ def render_documents_tab(client: NexoraClient, documents: list[Any], info: Any |
                 left, right = st.columns([4, 1])
                 left.markdown(f"**{doc.filename}**")
                 left.caption(
-                    f"{doc.chunks} chunks · {format_bytes(doc.size_bytes)} · "
-                    f"{doc.doc_id[:12]}"
+                    f"{doc.chunks} chunks · {format_bytes(doc.size_bytes)} · {doc.doc_id[:12]}"
                 )
                 right.badge(doc.status, color=_badge_color(status_tone(doc.status)))
                 confirm_key = f"nx_confirm_delete_{doc.doc_id}"
-                confirmed = st.checkbox(
-                    f"Confirm deletion of {doc.filename}", key=confirm_key
-                )
+                confirmed = st.checkbox(f"Confirm deletion of {doc.filename}", key=confirm_key)
                 if st.button(
                     "Delete",
                     key=f"nx_delete_{doc.doc_id}",
@@ -562,9 +561,9 @@ def render_documents_tab(client: NexoraClient, documents: list[Any], info: Any |
                     if deleted is not None:
                         st.toast(f"Deleted {doc.filename}")
                         st.session_state.pop(confirm_key, None)
-                        st.session_state["nx_documents"] = safe_call(
-                            "Documents", client.list_documents
-                        ) or []
+                        st.session_state["nx_documents"] = (
+                            safe_call("Documents", client.list_documents) or []
+                        )
                         st.rerun()
             with st.expander(f"View chunks ({doc.chunks})", expanded=False):
                 if st.button("Load chunks", key=f"nx_load_chunks_{doc.doc_id}"):
@@ -640,7 +639,9 @@ def render_evaluation_tab(client: NexoraClient) -> None:
             else None
         )
         if st.button("Run evaluation", key="nx_eval_start"):
-            accepted = safe_call("Start evaluation", lambda: client.run_eval(name=None, limit=limit))
+            accepted = safe_call(
+                "Start evaluation", lambda: client.run_eval(name=None, limit=limit)
+            )
             if accepted and accepted.get("run_id"):
                 run_id = str(accepted["run_id"])
                 with st.spinner(f"Waiting for run {run_id}…"):

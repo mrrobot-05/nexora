@@ -71,9 +71,7 @@ def should_abstain(state_like: Any) -> tuple[bool, list[str]]:
     scores = _value(state_like, "relevance_scores", {}) or {}
     floor = float(_value(state_like, "relevance_floor", RELEVANCE_FLOOR))
     min_quote = float(_value(state_like, "min_quote_ratio", MIN_QUOTE_RATIO))
-    max_unsupported = float(
-        _value(state_like, "max_unsupported_ratio", MAX_UNSUPPORTED_RATIO)
-    )
+    max_unsupported = float(_value(state_like, "max_unsupported_ratio", MAX_UNSUPPORTED_RATIO))
 
     if not retrieved:
         reasons.append("no retrieved chunks")
@@ -88,18 +86,14 @@ def should_abstain(state_like: Any) -> tuple[bool, list[str]]:
 
     quote_ratio = float(_value(state_like, "quote_match_ratio", 0.0) or 0.0)
     if quote_ratio < min_quote:
-        reasons.append(
-            f"quote match ratio {quote_ratio:.2f} is below {min_quote:.2f}"
-        )
+        reasons.append(f"quote match ratio {quote_ratio:.2f} is below {min_quote:.2f}")
 
     if bool(_value(state_like, "unresolvable_citation", False)):
         reasons.append("a citation could not be resolved to a retrieved chunk")
 
     unsupported = float(_value(state_like, "unsupported_claim_ratio", 0.0) or 0.0)
     if unsupported > max_unsupported:
-        reasons.append(
-            f"unsupported claim ratio {unsupported:.2f} exceeds {max_unsupported:.2f}"
-        )
+        reasons.append(f"unsupported claim ratio {unsupported:.2f} exceeds {max_unsupported:.2f}")
 
     if bool(_value(state_like, "injection_detected", False)):
         reasons.append("prompt injection detected in untrusted document text")

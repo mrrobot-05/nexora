@@ -132,9 +132,7 @@ def create_app(
             }
             for item in exc.errors()
         ]
-        return _envelope(
-            422, "validation_error", "Request validation failed", {"errors": errors}
-        )
+        return _envelope(422, "validation_error", "Request validation failed", {"errors": errors})
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(

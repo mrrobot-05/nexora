@@ -117,7 +117,10 @@ def test_extract_quote_respects_window() -> None:
 
 
 def test_verify_quote_exact_ignores_case_and_whitespace() -> None:
-    match = verify_quote("  REFUNDS   are processed\nwithin 30 business days.  ", "x refunds are processed within 30 business days. y")
+    match = verify_quote(
+        "  REFUNDS   are processed\nwithin 30 business days.  ",
+        "x refunds are processed within 30 business days. y",
+    )
     assert match.matched and match.method == "exact" and match.score == 1.0
 
 
@@ -165,8 +168,7 @@ def test_claim_support_flags_unsupported_sentence(
     passages: list[RetrievedChunk],
 ) -> None:
     answer = (
-        "Refunds are processed within 30 business days [1]. "
-        "The company is headquartered on Mars."
+        "Refunds are processed within 30 business days [1]. The company is headquartered on Mars."
     )
     citations = parse_citations(answer, passages).citations
     ratio, offending = claim_support(answer, citations, passages)
@@ -271,12 +273,8 @@ def test_confidence_score_is_monotonic_in_every_component() -> None:
 
 
 def test_confidence_score_is_capped_and_reports_components() -> None:
-    score, components = confidence_score(
-        {"a": 1.0, "b": 1.0}, 1.0, ["a", "b"], ["a", "b"], 0.0
-    )
+    score, components = confidence_score({"a": 1.0, "b": 1.0}, 1.0, ["a", "b"], ["a", "b"], 0.0)
     assert score == pytest.approx(0.95)
     assert score <= 0.95
-    assert set(components) == {
-        "relevance", "quote_match", "citation_coverage", "claim_support"
-    }
+    assert set(components) == {"relevance", "quote_match", "citation_coverage", "claim_support"}
     assert all(0.0 <= value <= 1.0 for value in components.values())

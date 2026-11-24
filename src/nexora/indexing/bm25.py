@@ -33,11 +33,51 @@ INDEX_VERSION = 1
 TOKENIZER_VERSION = "bm25-tokenizer-v1"
 STOPWORDS = frozenset(
     {
-        "a", "an", "and", "are", "as", "at", "be", "been", "being", "but",
-        "by", "for", "from", "had", "has", "have", "he", "her", "his", "i",
-        "in", "into", "is", "it", "its", "of", "on", "or", "our", "that",
-        "the", "their", "them", "then", "there", "these", "they", "this",
-        "to", "was", "were", "will", "with", "you", "your",
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "being",
+        "but",
+        "by",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "his",
+        "i",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "of",
+        "on",
+        "or",
+        "our",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "to",
+        "was",
+        "were",
+        "will",
+        "with",
+        "you",
+        "your",
     }
 )
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
@@ -45,19 +85,13 @@ _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 
 def tokenizer_fingerprint() -> str:
     """Fingerprint tokenisation rules so persisted corpora self-invalidate."""
-    payload = "|".join(
-        (TOKENIZER_VERSION, _TOKEN_PATTERN.pattern, ",".join(sorted(STOPWORDS)))
-    )
+    payload = "|".join((TOKENIZER_VERSION, _TOKEN_PATTERN.pattern, ",".join(sorted(STOPWORDS))))
     return hashlib.blake2b(payload.encode("utf-8"), digest_size=8).hexdigest()[:12]
 
 
 def tokenize(text: str) -> list[str]:
     """Lowercase word pieces without stemming, minus common English stopwords."""
-    return [
-        token
-        for token in _TOKEN_PATTERN.findall(text.lower())
-        if token not in STOPWORDS
-    ]
+    return [token for token in _TOKEN_PATTERN.findall(text.lower()) if token not in STOPWORDS]
 
 
 class BM25Index:
@@ -134,9 +168,7 @@ class BM25Index:
                 tmp.replace(target)
                 return True
             except Exception as exc:
-                logger.warning(
-                    "could not persist BM25 index to %s: %s", target, exc
-                )
+                logger.warning("could not persist BM25 index to %s: %s", target, exc)
                 return False
 
     def load(self, path: Path | None = None) -> bool:

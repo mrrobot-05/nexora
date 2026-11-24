@@ -346,8 +346,24 @@ _ABSTAIN_SENTINELS = (
     "no relevant evidence",
 )
 _STOPWORDS = {
-    "and", "with", "only", "the", "json", "object", "following", "keys", "key",
-    "values", "must", "include", "return", "provide", "these", "a", "an", "of",
+    "and",
+    "with",
+    "only",
+    "the",
+    "json",
+    "object",
+    "following",
+    "keys",
+    "key",
+    "values",
+    "must",
+    "include",
+    "return",
+    "provide",
+    "these",
+    "a",
+    "an",
+    "of",
 }
 
 
@@ -444,7 +460,9 @@ def _grounded_answer(query: str, passages: list[dict[str, Any]], prompt: str) ->
     pieces: list[str] = []
     for passage in selected:
         marker = (
-            f"[{passage['chunk_id']}]" if use_ids and passage["chunk_id"] else f"[{passage['number']}]"
+            f"[{passage['chunk_id']}]"
+            if use_ids and passage["chunk_id"]
+            else f"[{passage['number']}]"
         )
         pieces.append(f'{marker} "{_first_sentence(passage["text"])}"')
     return "Based on the retrieved evidence: " + " ".join(pieces)
@@ -536,7 +554,7 @@ class MockProvider:
             firsts = [_first_sentence(p["text"]) for p in passages[:3]]
             if firsts:
                 return "Summary: " + " ".join(f'"{sentence}"' for sentence in firsts)
-            return 'Summary: No context was provided to summarise.'
+            return "Summary: No context was provided to summarise."
 
         if passages:
             return _grounded_answer(query, passages, prompt)

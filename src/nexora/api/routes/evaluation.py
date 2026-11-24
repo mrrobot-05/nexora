@@ -47,9 +47,15 @@ _METRIC_HELP: dict[str, tuple[str, bool]] = {
     "citation_precision": ("Fraction of emitted citations whose chunk is relevant.", False),
     "citation_recall": ("Fraction of required documents that were cited.", False),
     "faithfulness": ("Verified-quote ratio from citation validation.", False),
-    "answer_similarity": ("Lexical (unigram/bigram F1) answer similarity; not semantic truth.", False),
+    "answer_similarity": (
+        "Lexical (unigram/bigram F1) answer similarity; not semantic truth.",
+        False,
+    ),
     "abstention_correct": ("Whether the abstain/answer decision matched the golden label.", False),
-    "answer_contains_expected": ("Whether the answer literally contains the expected answer.", False),
+    "answer_contains_expected": (
+        "Whether the answer literally contains the expected answer.",
+        False,
+    ),
     "abstention_accuracy": ("Mean of abstention_correct over scored cases.", False),
     "latency_p50_ms": ("Nearest-rank median end-to-end case latency.", False),
     "latency_p95_ms": ("Nearest-rank 95th-percentile end-to-end case latency.", False),
@@ -318,7 +324,11 @@ def list_runs(request: Request) -> EvalRunListResponse:
                     run_id=str(row.get("run_id") or ""),
                     name=str(row.get("name") or ""),
                     dataset=str(row.get("dataset") or ""),
-                    cases=int((row.get("metrics") or {}).get("cases") or len(row.get("per_item") or []) or 0),
+                    cases=int(
+                        (row.get("metrics") or {}).get("cases")
+                        or len(row.get("per_item") or [])
+                        or 0
+                    ),
                     created_at=str(row.get("created_at") or ""),
                     duration_ms=float(row.get("duration_ms") or 0.0),
                     metrics=dict(row.get("metrics") or {}),
@@ -357,8 +367,12 @@ def get_run(run_id: str, request: Request) -> EvalRunDetail:
     if state.repo is not None:
         try:
             return _persisted_detail(state.repo.get_eval_run(run_id))
-        except Exception:  # noqa: BLE001 - NotFoundError and corrupt rows both 404
-            pass
+        except Exception as exc:  # noqa: BLE001 - NotFoundError and corrupt rows both 404
+            logger.debug(
+                "evaluation run %s not readable from repository (%s)",
+                run_id,
+                type(exc).__name__,
+            )
     raise HTTPException(status_code=404, detail=f"evaluation run {run_id!r} not found")
 
 

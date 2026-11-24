@@ -53,7 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="also score hybrid+rerank (loads the cross-encoder; may be unavailable offline)",
     )
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
-    parser.add_argument("--out", default=None, help="report path (default reports/ablation_<ts>.json)")
+    parser.add_argument(
+        "--out", default=None, help="report path (default reports/ablation_<ts>.json)"
+    )
     parser.add_argument(
         "--embedding-backend",
         choices=("sentence_transformers", "hash", "auto"),
@@ -136,9 +138,7 @@ def _print_report(report: Any, corpus: dict[str, Any], out: Path) -> None:
 def _corpus_stats(repo: Any, vector_store: Any) -> dict[str, Any]:
     documents = repo.list_documents(limit=1_000_000)
     token_counts = [
-        chunk.token_count
-        for document in documents
-        for chunk in repo.get_chunks(document.doc_id)
+        chunk.token_count for document in documents for chunk in repo.get_chunks(document.doc_id)
     ]
     embedder = getattr(vector_store, "embedder", None)
     return {

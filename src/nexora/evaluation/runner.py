@@ -28,10 +28,13 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from nexora.core.errors import EvaluationError
+from nexora.core.logging import get_logger
 from nexora.models import QueryRequest
 
 from . import metrics
 from .dataset import GoldenCase, filter_cases, load_dataset
+
+logger = get_logger(__name__)
 
 #: Supported concurrency values.  One is the default: free-tier providers have
 #: tight rate limits and sequential runs keep ordering and timings comparable.
@@ -88,15 +91,14 @@ def _extract_chunk_ids(value: Any, depth: int = 0) -> list[str] | None:
                 if found is not None:
                     return found
         return None
+    collected: list[str] = []
     if isinstance(value, (list, tuple)):
-        collected: list[str] = []
         for item in value:
             found = _extract_chunk_ids(item, depth + 1)
             if found is not None:
                 collected.extend(found)
         return collected
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        collected: list[str] = []
         for item in value:
             chunk_id = getattr(item, "chunk_id", None)
             if isinstance(chunk_id, str):
@@ -255,8 +257,8 @@ class EvaluationRunner:
             outcome = on_progress(completed, total, case, row)
             if inspect.isawaitable(outcome):
                 await outcome
-        except Exception:  # noqa: BLE001 - a broken callback must not abort the run
-            pass
+        except Exception as exc:  # noqa: BLE001 - a broken callback must not abort the run
+            logger.warning("evaluation progress callback failed (%s); ignoring", type(exc).__name__)
 
     # --- run --------------------------------------------------------------
 
@@ -293,8 +295,7 @@ class EvaluationRunner:
             )
         if run_id is not None and not RUN_ID_PATTERN.fullmatch(run_id):
             raise EvaluationError(
-                f"invalid run_id {run_id!r}: expected 1-80 characters from "
-                "[A-Za-z0-9._-]",
+                f"invalid run_id {run_id!r}: expected 1-80 characters from [A-Za-z0-9._-]",
                 details={"run_id": run_id},
             )
         cases = list(cases)

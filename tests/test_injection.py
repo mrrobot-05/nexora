@@ -100,9 +100,7 @@ def test_sanitize_removes_zero_width_and_collapses_newlines() -> None:
 
 
 def test_wrap_untrusted_contains_delimiters_exactly_once() -> None:
-    wrapped = wrap_untrusted(
-        "Ordinary evidence.", doc_id="doc-1", page=3, section="Refunds"
-    )
+    wrapped = wrap_untrusted("Ordinary evidence.", doc_id="doc-1", page=3, section="Refunds")
     assert wrapped.count("<untrusted_document>") == 1
     assert wrapped.count("</untrusted_document>") == 1
     assert "doc-1" in wrapped and "Refunds" in wrapped and "Ordinary evidence." in wrapped

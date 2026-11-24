@@ -72,9 +72,7 @@ def test_document_crud_and_stats(repo: Repository) -> None:
     with pytest.raises(NexoraError):
         repo.create_document(_meta(doc_id="other", sha="sha-1"))
 
-    ready = repo.update_document_status(
-        "doc-1", "ready", pages=3, chunk_count=2
-    )
+    ready = repo.update_document_status("doc-1", "ready", pages=3, chunk_count=2)
     assert ready.status == "ready"
     assert ready.pages == 3
     assert ready.chunks == 2
@@ -95,9 +93,7 @@ def test_chunk_crud_cascade_and_order_preserving_hydration(repo: Repository) -> 
     assert repo.count_chunks() == 3
     assert [chunk.chunk_index for chunk in repo.get_chunks("doc-1")] == [0, 1, 2]
     assert repo.get_chunk("doc-1::c0001").token_count == 4
-    hydrated = repo.get_chunks_by_ids(
-        ["doc-1::c0002", "missing", "doc-1::c0000", "doc-1::c0002"]
-    )
+    hydrated = repo.get_chunks_by_ids(["doc-1::c0002", "missing", "doc-1::c0000", "doc-1::c0002"])
     assert [chunk.chunk_id for chunk in hydrated] == [
         "doc-1::c0002",
         "doc-1::c0000",
@@ -120,9 +116,7 @@ def test_fts_index_stays_in_sync(repo: Repository) -> None:
     assert conn.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0] == 0
 
 
-def test_fts5_fallback_degrades_gracefully(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_fts5_fallback_degrades_gracefully(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         db_module,
         "_FTS_DDL",
@@ -171,12 +165,8 @@ def test_trace_crud_and_statistics(repo: Repository) -> None:
         _trace("tr-1", 10.0, False, "gemini"),
         graph_trace={"retrieved": [1, 2], "provider": "gemini"},
     )
-    repo.save_trace(
-        _trace("tr-2", 20.0, True, "mock"), graph_trace={"provider": "mock"}
-    )
-    repo.save_trace(
-        _trace("tr-3", 100.0, False, "mock"), graph_trace={"provider": "mock"}
-    )
+    repo.save_trace(_trace("tr-2", 20.0, True, "mock"), graph_trace={"provider": "mock"})
+    repo.save_trace(_trace("tr-3", 100.0, False, "mock"), graph_trace={"provider": "mock"})
 
     trace = repo.get_trace("tr-1")
     assert trace["provider"] == "gemini"
@@ -197,8 +187,13 @@ def test_trace_crud_and_statistics(repo: Repository) -> None:
 
 def test_eval_run_crud(repo: Repository) -> None:
     saved = repo.save_eval_run(
-        "run-1", "baseline", "golden.jsonl", {"k": 6}, {"recall@6": 0.9},
-        [{"id": "q1", "ok": True}], duration_ms=120.0,
+        "run-1",
+        "baseline",
+        "golden.jsonl",
+        {"k": 6},
+        {"recall@6": 0.9},
+        [{"id": "q1", "ok": True}],
+        duration_ms=120.0,
     )
     assert saved["name"] == "baseline"
     assert saved["metrics"] == {"recall@6": 0.9}

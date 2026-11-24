@@ -11,17 +11,37 @@ from __future__ import annotations
 import json
 import logging
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 _request_id: ContextVar[str | None] = ContextVar("nexora_request_id", default=None)
 
 # Attributes present on every LogRecord that should not be copied as "extra" fields.
 _RESERVED = {
-    "name", "msg", "args", "levelname", "levelno", "pathname", "filename",
-    "module", "exc_info", "exc_text", "stack_info", "lineno", "funcName",
-    "created", "msecs", "relativeCreated", "thread", "threadName",
-    "processName", "process", "taskName", "message", "asctime", "request_id",
+    "name",
+    "msg",
+    "args",
+    "levelname",
+    "levelno",
+    "pathname",
+    "filename",
+    "module",
+    "exc_info",
+    "exc_text",
+    "stack_info",
+    "lineno",
+    "funcName",
+    "created",
+    "msecs",
+    "relativeCreated",
+    "thread",
+    "threadName",
+    "processName",
+    "process",
+    "taskName",
+    "message",
+    "asctime",
+    "request_id",
 }
 
 _NOISY_LOGGERS = ("httpx", "chromadb", "urllib3")
@@ -58,7 +78,7 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "ts": datetime.fromtimestamp(record.created, tz=UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "msg": record.getMessage(),
@@ -77,7 +97,7 @@ class TextFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         base = (
-            f"{datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat()} "
+            f"{datetime.fromtimestamp(record.created, tz=UTC).isoformat()} "
             f"{record.levelname:<8} {record.name} "
             f"[request_id={getattr(record, 'request_id', '-')}] {record.getMessage()}"
         )

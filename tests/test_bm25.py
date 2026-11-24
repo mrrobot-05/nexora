@@ -109,9 +109,7 @@ def test_persistence_round_trip(index, tmp_settings):
     reloaded = BM25Index(tmp_settings)
     assert reloaded.load() is True
     assert reloaded.count() == 3
-    assert reloaded.search("refund policy", top_k=3) == index.search(
-        "refund policy", top_k=3
-    )
+    assert reloaded.search("refund policy", top_k=3) == index.search("refund policy", top_k=3)
 
 
 def test_corrupt_pickle_signals_rebuild(index):

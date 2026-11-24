@@ -55,14 +55,19 @@ class FakeStore:
     embedder = SimpleNamespace(name="hash", dimension=384)
 
     def query(self, query: str, *, top_k: int, doc_ids: list[str] | None = None) -> list[Any]:
-        return [(chunk_id, 0.9 - index * 0.1, "text") for index, chunk_id in enumerate(DENSE[query][:top_k])]
+        return [
+            (chunk_id, 0.9 - index * 0.1, "text")
+            for index, chunk_id in enumerate(DENSE[query][:top_k])
+        ]
 
 
 class FakeBM25:
     """Sparse leg with deterministic, query-keyed orderings."""
 
     def search(self, query: str, *, top_k: int, doc_ids: list[str] | None = None) -> list[Any]:
-        return [(chunk_id, float(10 - index)) for index, chunk_id in enumerate(SPARSE[query][:top_k])]
+        return [
+            (chunk_id, float(10 - index)) for index, chunk_id in enumerate(SPARSE[query][:top_k])
+        ]
 
 
 class FakeRetriever:
@@ -154,9 +159,10 @@ def test_ablation_rerank_uses_existing_candidates() -> None:
 def test_ablation_breakdowns_cover_every_case() -> None:
     report = _ablation().run(_cases(), k_values=(3,))
     for config in ("dense", "sparse", "hybrid"):
-        assert sum(
-            entry["cases"]["cases"] for entry in report.per_difficulty[config].values()
-        ) == report.cases
+        assert (
+            sum(entry["cases"]["cases"] for entry in report.per_difficulty[config].values())
+            == report.cases
+        )
         assert sum(entry["cases"]["cases"] for entry in report.per_tag[config].values()) == sum(
             len(case.tags) for case in _cases()
         )
@@ -185,5 +191,13 @@ def test_run_ablation_cli_help() -> None:
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    for flag in ("--dataset", "--limit", "--k", "--rerank", "--json", "--out", "--embedding-backend"):
+    for flag in (
+        "--dataset",
+        "--limit",
+        "--k",
+        "--rerank",
+        "--json",
+        "--out",
+        "--embedding-backend",
+    ):
         assert flag in result.stdout
