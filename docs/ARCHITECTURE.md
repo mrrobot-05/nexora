@@ -371,13 +371,17 @@ Rules:
    has no key, when it raises `ProviderUnavailableError`/`RateLimitedError`, or on
    timeout. `mock` is always available and is the final safety net. The provider that
    answered is recorded in `GraphState["provider"]` and in `LLMResponse.provider`.
-3. **Rate limiting.** A token-bucket limiter per provider name, capacity
-   `settings.rate_limit_burst`, refill `settings.rate_limit_per_minute / 60` per second.
-   Acquire before the HTTP call; on exhaustion raise `RateLimitedError` so the registry
-   can fall through. Mock and cached hits do not consume tokens.
+3. **Rate limiting.** The shipped router bounds parallel calls with a per-provider
+   `asyncio.Semaphore` and applies a cooldown (from the provider's `retry_after_s`, or
+   60 s) on `ProviderRateLimitError`, then falls through to the next provider. The
+   token-bucket settings (`rate_limit_burst`, `rate_limit_per_minute / 60`) are used by
+   the **inbound** API limiter in `api/deps.py`, not by outbound provider calls. Mock
+   and cached hits make no HTTP call.
 4. **Caching.** When `settings.llm_cache_enabled`, cache successful responses keyed by
    SHA-256 of `(provider, model, messages, temperature, max_tokens, response_format)`
-   in `settings.cache_dir` (disk) with an in-memory LRU front. Cache hits return a copy
+   in the in-memory `ResponseCache` in `llm/registry.py`: a bounded LRU (256 entries)
+   with a 15-minute TTL. There is no disk-backed response cache in v1; the derived
+   `settings.cache_dir` path is not used for LLM responses. Cache hits return a copy
    of `LLMResponse` with latency measured from the cache.
 5. **Mock provider.** `MockProvider` is deterministic: given identical messages it returns
    identical text, derives citations from the supplied context, and can be forced to
@@ -389,7 +393,10 @@ Rules:
 
 ## 5. Retrieval contract
 
-`retrieval/hybrid.py::retrieve(query, *, top_k, doc_ids, settings) -> list[RetrievedChunk]`:
+`HybridRetriever.retrieve(query, *, top_k=None, doc_ids=None, return_candidates=False) -> RetrievalResult`
+in `retrieval/hybrid.py` (result fields: `chunks`, `dense_candidates`,
+`sparse_candidates`, `timings_ms`). There is no module-level `retrieve` function;
+the wiring factory is `indexing/service.py::build_index_stack(settings, repo)`:
 
 1. **Embed** the query with the same backend used at ingestion (`settings.embedding_backend`).
 2. **Dense leg:** `indexing/vector_store.py` Chroma collection `settings.collection_name`,
@@ -438,12 +445,16 @@ Nodes are async callables `(state: GraphState) -> dict` returning partial state.
 | 10 | `finalize` | `draft_answer`, `parsed_citations`, `validation`, `trace_id` | `answer_payload` |
 
 **Conditional edges and loops**
-* `grade → retrieve` when `should_rewrite` and `retrieval_loops < settings.max_graph_retrieval_loops`
-  (default 2); otherwise `grade → build_context`. Rewrite uses `settings.enable_query_rewrite`.
-* `validate_citations → generate` (via `repair`) when `should_repair` and
+* `grade → rewrite → retrieve` when `should_rewrite` and
+  `retrieval_loops < settings.max_graph_retrieval_loops` (default 2), with rewrite
+  gated by `settings.enable_query_rewrite`; `grade → build_context` when evidence is
+  sufficient; `grade → abstain` otherwise (including on retrieval error).
+* `validate_citations → repair → validate_citations` when `should_repair` and
   `repair_loops < 1`; otherwise → `abstain` or `finalize`.
-* Retrieval loop guard is checked *before* incrementing, so at most
-  `max_graph_retrieval_loops` rewrites occur (3 retrieval passes total).
+* `retrieval_loops` counts retrieval passes and is incremented inside the `retrieve`
+  node. With the strict `<` guard and default `max_graph_retrieval_loops = 2`, the
+  effective budget is at most one rewrite / two retrieval passes (pass 1 sets the
+  counter to 1, pass 2 sets it to 2 and blocks further rewrites).
 
 **Abstention rules** (any one triggers terminal `abstain`):
 * no retrieved chunks above the relevance floor;
@@ -619,3 +630,27 @@ Derived paths (all under `data_dir`, created on first access): `uploads_dir`,
 
 Stage 1 owns `config.py`, `core/logging.py`, `core/errors.py`, `core/ids.py`, this
 document and `docs/DECISIONS.md`.
+
+---
+
+## 13. Implementation notes (post-stage drift)
+
+Small factual corrections to earlier sections, recorded here rather than scattered
+through the frozen contract. Detail is owned by the linked documents.
+
+* **Domain models (§3).** The canonical definitions are in `src/nexora/models.py`;
+  `src/nexora/api/schemas.py` re-exports them and holds API-only envelopes, and
+  `graph/state.py` re-exports the state models. §3 already reflects this; see
+  `docs/API.md` for the HTTP shapes.
+* **Retrieval entry point (§5).** The shipped API is the `HybridRetriever.retrieve(...)`
+  instance method returning `RetrievalResult`, not a module-level `retrieve` returning a
+  bare list. The wiring factory lives in `indexing/service.py`. See `docs/RETRIEVAL.md`.
+* **LLM response cache (§4).** The shipped `ResponseCache` is an in-memory LRU with a
+  15-minute TTL and 256-entry cap; no disk cache is used. See `src/nexora/llm/registry.py`.
+* **Rate limiting (§4).** Outbound provider calls use concurrency semaphores and
+  cooldowns, not a token bucket; the configured bucket sizes apply to inbound API limits.
+  See `src/nexora/llm/registry.py` and `src/nexora/api/deps.py`.
+* **Repair loop and loop budget (§6).** `repair` returns to `validate_citations`, not
+  `generate`, and `retrieval_loops` counts retrieval passes (incremented in `retrieve`),
+  making the default budget two retrieval passes. See `docs/WORKFLOW.md` §§3 and 5, which
+  owns the compiled-edge list and the documented deviations.
