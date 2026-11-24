@@ -1,7 +1,446 @@
-"""Citation parsing and quote verification.
+"""Citation parsing, quote verification and grounded-claim heuristics.
 
-Contract: parse_citations(text) -> list[Citation]; verify_quote(quote, chunks)
--> bool using exact match then normalized fuzzy match; unsupported-claim
-heuristic flags sentences with no overlapping cited chunk. Drives abstention.
+Everything in this module is pure: no I/O, no LLM calls and no global state.
+The graph renders retrieved passages as numbered blocks and asks the model to
+cite them inline; this module checks that those markers resolve, that the
+quotes following them really occur in the cited passage, and that the prose
+around them is supported rather than merely decorated with a marker.
 """
-# TODO(stage-6): implement citation parsing, exact/fuzzy quote checks and claim heuristics.
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from nexora.models import Citation, RetrievedChunk, ValidationResult
+from nexora.validation.policy import AbstentionInputs, should_abstain
+
+ABSTENTION_MESSAGE = (
+    "I don't have enough reliable evidence in the provided documents to answer that."
+)
+
+#: Short quotes are too easy to match by chance; they must be verbatim substrings.
+MIN_FUZZY_TOKENS = 6
+DEFAULT_FUZZY_THRESHOLD = 0.8
+DEFAULT_QUOTE_WINDOW = 320
+
+# Abbreviations that must not be mistaken for sentence boundaries.
+_ABBREVIATIONS = (
+    "e.g", "i.e", "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "inc", "ltd",
+    "llc", "co", "corp", "vs", "etc", "no", "st", "mt", "fig", "approx",
+    "dept", "u.s", "u.k", "a.m", "p.m",
+)
+_ABBREV_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(item) for item in _ABBREVIATIONS) + r")\.",
+    re.IGNORECASE,
+)
+_DECIMAL_RE = re.compile(r"(?<=\d)\.(?=\d)")
+_MARKER_RE = re.compile(r"\[([^\[\]]*)\]")
+_INDEX_LIST_RE = re.compile(r"\s*\d+(?:\s*,\s*\d+)*\s*\Z")
+_TOKEN_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)?", re.UNICODE)
+
+# Light stop-word list used only for fuzzy content-token comparison.
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "can",
+        "could", "did", "do", "does", "for", "from", "had", "has", "have", "he",
+        "her", "his", "how", "i", "if", "in", "into", "is", "it", "its", "may",
+        "might", "more", "most", "must", "not", "of", "on", "or", "our", "out",
+        "she", "should", "so", "than", "that", "the", "their", "them", "then",
+        "there", "these", "they", "this", "those", "to", "was", "we", "were",
+        "what", "when", "where", "which", "who", "why", "will", "with", "would",
+        "you", "your",
+    }
+)
+
+_BOUNDARY_RE = re.compile(r"(?<=[.!?])[\"'”’)\]]?\s+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_PUNCT_EDGE_RE = re.compile(r"^[\s.,;:!?\"'“”‘’()\[\]-]+|[\s.,;:!?\"'“”‘’()\[\]-]+$")
+
+_HEDGE_PATTERNS = (
+    re.compile(r"^based\s+on\s+(?:the\s+)?(?:provided|attached|available|above|given)", re.I),
+    re.compile(r"^according\s+to\s+(?:the\s+)?(?:provided|attached|available|document)", re.I),
+    re.compile(r"^i\s+(?:do\s+not|don't|cannot|can't|am\s+unable\s+to)\b", re.I),
+    re.compile(r"^the\s+(?:provided|available|attached|above)\s+", re.I),
+    re.compile(r"^(?:in\s+summary|in\s+conclusion|overall|note\s+that|please\s+note)\b", re.I),
+    re.compile(r"^(?:as\s+an?\s+)?ai\s+(?:language\s+)?model\b", re.I),
+    re.compile(r"^i\s+(?:have\s+)?(?:insufficient|no)\s+(?:evidence|information|data)\b", re.I),
+)
+
+
+@dataclass(frozen=True)
+class MarkerRef:
+    """One numeric bracket marker found in an answer.
+
+    ``span`` covers the whole bracket token, so ``[1,2]`` yields two refs with
+    the same span. Offsets are into the original answer string.
+    """
+
+    index: int
+    span: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class QuoteMatch:
+    """Result of checking a quote against one passage."""
+
+    matched: bool
+    method: Literal["exact", "fuzzy", "none"]
+    score: float
+
+
+@dataclass(frozen=True)
+class CitationParseResult:
+    """Structured outcome of :func:`parse_citations`."""
+
+    citations: list[Citation]
+    problems: list[str]
+    marker_count: int
+    distinct_indices: int
+
+
+def normalize_ws(text: str) -> str:
+    """NFKC-normalize *text*, collapse whitespace runs and strip the result."""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip()
+
+
+def _sentinel(text: str, token: str, values: list[str]) -> str:
+    """Replace a literal with a private-use sentinel so splitters ignore it."""
+    out = text
+    for match in reversed(list(re.finditer(re.escape(token), out, re.IGNORECASE))):
+        placeholder = f"\ue000{len(values)}\ue001"
+        values.append(match.group(0))
+        out = out[: match.start()] + placeholder + out[match.end() :]
+    return out
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split *text* into sentences without breaking abbreviations or decimals.
+
+    Sentence-ending punctuation followed by whitespace is the boundary. Known
+    abbreviations (``e.g.``, ``i.e.``, ``Dr.``, ``Inc.``, ...) and decimal
+    points are masked before splitting and restored afterwards.
+    """
+    if not text.strip():
+        return []
+    protected = text
+    originals: list[str] = []
+    for abbreviation in _ABBREVIATIONS:
+        protected = _sentinel(protected, f"{abbreviation}.", originals)
+
+    def _decimal(match: re.Match[str]) -> str:
+        placeholder = f"\ue000{len(originals)}\ue001"
+        originals.append(match.group(0))
+        return placeholder
+
+    protected = _DECIMAL_RE.sub(_decimal, protected)
+    pieces = _SENTENCE_SPLIT_RE.split(protected)
+    restored: list[str] = []
+    for piece in pieces:
+        value = piece
+        for number, original in enumerate(originals):
+            value = value.replace(f"\ue000{number}\ue001", original)
+        value = value.strip()
+        if value:
+            restored.append(value)
+    return restored
+
+
+def parse_markers(text: str) -> list[MarkerRef]:
+    """Extract numeric citation markers from *text*.
+
+    Recognizes ``[1]``, ``[1,2]`` and ``[1][2]``. Bracketed prose such as
+    ``[citation needed]`` is ignored, as are markdown links (``[text](url)``)
+    because their label is not a pure digit list. Index validity (``[0]`` or
+    out-of-range values) is decided later, at resolution time.
+    """
+    markers: list[MarkerRef] = []
+    for match in _MARKER_RE.finditer(text):
+        content = match.group(1)
+        if not _INDEX_LIST_RE.fullmatch(content):
+            continue
+        for number in re.findall(r"\d+", content):
+            markers.append(MarkerRef(int(number), match.span()))
+    return markers
+
+
+def extract_quote(text: str, marker_end: int, window: int = 320) -> str:
+    """Return the text supporting a marker ending at ``marker_end``.
+
+    The supporting quote is taken from the sentence(s) immediately after the
+    marker, up to ``window`` characters and cut at a sentence boundary. When
+    the marker ends an answer (nothing meaningful follows), the sentence
+    *before* the marker is used instead.
+    """
+    after = text[marker_end : marker_end + window]
+    leading = after.lstrip()
+    # A marker followed by a sentence terminator ends its sentence; the
+    # supporting evidence is therefore the sentence *before* the marker.
+    sentence_final = not leading or leading.startswith((".", "!", "?"))
+    if sentence_final:
+        before = text[:marker_end]
+        sentences = split_sentences(before)
+        quote = _cut_to_boundary(sentences[-1] if sentences else before[-window:], window)
+    else:
+        sentences = split_sentences(leading)
+        quote = _cut_to_boundary(sentences[0] if sentences else leading, window)
+    quote = _MARKER_RE.sub("", quote)
+    quote = _PUNCT_EDGE_RE.sub("", quote).strip()
+    return quote
+
+
+def _cut_to_boundary(text: str, window: int) -> str:
+    """Trim *text* to *window* chars, preferring a sentence boundary."""
+    if len(text) <= window:
+        return text
+    head = text[:window]
+    boundaries = [match.end() for match in re.finditer(r"[.!?](?=\s|$)", head)]
+    if boundaries and boundaries[-1] >= window * 0.4:
+        return head[: boundaries[-1]]
+    last_space = head.rfind(" ")
+    return head[:last_space] if last_space > window * 0.5 else head
+
+
+def _content_tokens(text: str) -> list[str]:
+    """Lowercase content tokens with stopwords and punctuation removed."""
+    normalized = unicodedata.normalize("NFKD", text).casefold()
+    return [
+        token
+        for token in _TOKEN_RE.findall(normalized)
+        if token not in _STOPWORDS and len(token) > 1
+    ]
+
+
+def _shingles(tokens: Sequence[str]) -> set[tuple[str, str]]:
+    return set(zip(tokens, tokens[1:], strict=False))
+
+
+def verify_quote(
+    quote: str,
+    chunk_text: str,
+    *,
+    fuzzy_threshold: float = DEFAULT_FUZZY_THRESHOLD,
+) -> QuoteMatch:
+    """Check whether *quote* is supported by *chunk_text*.
+
+    Exact match is normalized whitespace containment (case-insensitive).
+    Fuzzy match uses the maximum of content-token containment
+    ``|q ∩ c| / |q|`` and a word-bigram Jaccard score. Quotes with fewer than
+    :data:`MIN_FUZZY_TOKENS` content tokens are only accepted on exact match:
+    two common words overlap by accident far too often to be evidence.
+    """
+    normalized_quote = normalize_ws(quote).casefold().strip(".,;:!?\"'“”‘’()[]")
+    normalized_chunk = normalize_ws(chunk_text).casefold()
+    if normalized_quote and normalized_quote in normalized_chunk:
+        return QuoteMatch(True, "exact", 1.0)
+
+    q_tokens = _content_tokens(quote)
+    if not q_tokens or len(q_tokens) < MIN_FUZZY_TOKENS:
+        return QuoteMatch(False, "none", 0.0)
+    c_tokens = _content_tokens(chunk_text)
+    q_set, c_set = set(q_tokens), set(c_tokens)
+    containment = len(q_set & c_set) / len(q_set)
+    q_shingles, c_shingles = _shingles(q_tokens), _shingles(c_tokens)
+    union = q_shingles | c_shingles
+    jaccard = len(q_shingles & c_shingles) / len(union) if union else 0.0
+    score = max(containment, jaccard)
+    if score >= fuzzy_threshold:
+        method: Literal["fuzzy", "none"] = (
+            "fuzzy" if score >= fuzzy_threshold else "none"
+        )
+        return QuoteMatch(True, method, round(score, 4))
+    return QuoteMatch(False, "none", round(score, 4))
+
+
+def parse_citations(answer: str, passages: Sequence[RetrievedChunk]) -> CitationParseResult:
+    """Resolve answer markers against the numbered retrieval passages.
+
+    Unresolvable indices (``0``, negatives, out-of-range values) are dropped
+    and described in ``problems``. Duplicate indices keep the first occurrence.
+    The returned citations are sorted by marker index.
+    """
+    markers = parse_markers(answer)
+    citations: list[Citation] = []
+    problems: list[str] = []
+    seen: set[int] = set()
+    for marker in markers:
+        index = marker.index
+        if index < 1 or index > len(passages):
+            problems.append(
+                f"citation marker [{index}] has no matching passage "
+                f"(valid range: 1..{len(passages)})"
+            )
+            continue
+        if index in seen:
+            continue
+        seen.add(index)
+        passage = passages[index - 1]
+        citations.append(
+            Citation(
+                index=index,
+                chunk_id=passage.chunk_id,
+                doc_id=passage.doc_id,
+                filename=passage.filename,
+                page=passage.page,
+                quote=extract_quote(answer, marker.span[1]),
+            )
+        )
+    citations.sort(key=lambda citation: citation.index)
+    return CitationParseResult(
+        citations=citations,
+        problems=problems,
+        marker_count=len(markers),
+        distinct_indices=len({marker.index for marker in markers}),
+    )
+
+
+def quote_match_ratio(
+    citations: Iterable[Citation], passages: Iterable[RetrievedChunk]
+) -> float:
+    """Fraction of citations whose quote matches *its own* cited chunk."""
+    by_chunk_id: Mapping[str, str] = {
+        passage.chunk_id: passage.text for passage in passages
+    }
+    items = list(citations)
+    if not items:
+        return 0.0
+    verified = sum(
+        1
+        for citation in items
+        if citation.chunk_id in by_chunk_id
+        and verify_quote(citation.quote, by_chunk_id[citation.chunk_id]).matched
+    )
+    return verified / len(items)
+
+
+def _is_hedge(sentence: str) -> bool:
+    value = sentence.strip().lstrip("-* ").strip()
+    return any(pattern.search(value) for pattern in _HEDGE_PATTERNS)
+
+
+def claim_support(
+    answer: str,
+    citations: Iterable[Citation],
+    passages: Iterable[RetrievedChunk],
+) -> tuple[float, list[str]]:
+    """Return ``(unsupported_ratio, offending_sentences)`` for *answer*.
+
+    A sentence is supported when it contains a marker for a parsed citation
+    whose quote verifies against that citation's own passage. Pure framing
+    ("Based on the provided documents, ...") and refusals are excluded from
+    the denominator. The ratio is unsupported / (supported + unsupported),
+    or 0.0 when every sentence is framing.
+    """
+    citation_by_index = {citation.index: citation for citation in citations}
+    passage_by_chunk = {passage.chunk_id: passage.text for passage in passages}
+
+    supported = 0
+    unsupported = 0
+    offending: list[str] = []
+    for sentence in split_sentences(answer):
+        if _is_hedge(sentence):
+            continue
+        markers = parse_markers(sentence)
+        valid = False
+        for marker in markers:
+            citation = citation_by_index.get(marker.index)
+            if citation is None:
+                continue
+            text = passage_by_chunk.get(citation.chunk_id)
+            if text is not None and verify_quote(citation.quote, text).matched:
+                valid = True
+                break
+        if valid:
+            supported += 1
+        else:
+            unsupported += 1
+            offending.append(sentence.strip())
+    denominator = supported + unsupported
+    ratio = unsupported / denominator if denominator else 0.0
+    return round(ratio, 4), offending
+
+
+def validate_answer(
+    answer: str,
+    passages: Sequence[RetrievedChunk],
+    *,
+    injection_detected: bool = False,
+    min_quote_ratio: float = 0.5,
+    max_unsupported: float = 0.3,
+) -> tuple[list[Citation], ValidationResult]:
+    """Parse, verify and score an answer against §6/§7 of the architecture."""
+    parsed = parse_citations(answer, passages)
+    q_ratio = quote_match_ratio(parsed.citations, passages)
+    u_ratio, _ = claim_support(answer, parsed.citations, passages)
+
+    reasons: list[str] = []
+    if not passages:
+        reasons.append("no retrieved evidence was available")
+    if parsed.problems:
+        reasons.append(
+            f"{len(parsed.problems)} citation(s) could not be resolved: "
+            + "; ".join(parsed.problems)
+        )
+    if q_ratio < min_quote_ratio:
+        verified = sum(
+            1
+            for citation in parsed.citations
+            if verify_quote(
+                citation.quote,
+                next(
+                    (p.text for p in passages if p.chunk_id == citation.chunk_id), ""
+                ),
+            ).matched
+        )
+        reasons.append(
+            f"{len(parsed.citations) - verified} of {len(parsed.citations)} "
+            "citations could not be verified"
+        )
+    if u_ratio > max_unsupported:
+        reasons.append(f"unsupported claim ratio {u_ratio:.2f} exceeds {max_unsupported:.2f}")
+    if injection_detected:
+        reasons.append("prompt injection was detected in the retrieved documents")
+
+    abstain_inputs = AbstentionInputs(
+        retrieved=list(passages),
+        quote_match_ratio=q_ratio,
+        unresolvable_citation=bool(parsed.problems),
+        unsupported_claim_ratio=u_ratio,
+        injection_detected=injection_detected,
+        min_quote_ratio=min_quote_ratio,
+        max_unsupported_ratio=max_unsupported,
+    )
+    abstain, policy_reasons = should_abstain(abstain_inputs)
+    for reason in policy_reasons:
+        if reason not in reasons:
+            reasons.append(reason)
+
+    result = ValidationResult(
+        passed=not abstain,
+        citation_parse_ok=not parsed.problems,
+        quote_match_ratio=round(q_ratio, 4),
+        unsupported_claim_ratio=round(u_ratio, 4),
+        injection_detected=injection_detected,
+        reasons=reasons,
+    )
+    return parsed.citations, result
+
+
+__all__ = [
+    "ABSTENTION_MESSAGE",
+    "CitationParseResult",
+    "MarkerRef",
+    "QuoteMatch",
+    "claim_support",
+    "extract_quote",
+    "normalize_ws",
+    "parse_citations",
+    "parse_markers",
+    "quote_match_ratio",
+    "split_sentences",
+    "validate_answer",
+    "verify_quote",
+]
