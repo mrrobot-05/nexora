@@ -145,6 +145,9 @@ _STOPWORDS = frozenset(
 _BOUNDARY_RE = re.compile(r"(?<=[.!?])[\"'”’)\]]?\s+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _PUNCT_EDGE_RE = re.compile(r"^[\s.,;:!?\"'“”‘’()\[\]-]+|[\s.,;:!?\"'“”‘’()\[\]-]+$")
+# A marker may sit *inside* a quotation ("... evidence [1]" verbatim) rather
+# than before it. These helpers locate the enclosing quote on either side.
+_AFTER_MARKER_SKIP_RE = re.compile(r"(?:\[[^\[\]]*\]|[\s\-–—])+")
 
 _HEDGE_PATTERNS = (
     re.compile(r"^based\s+on\s+(?:the\s+)?(?:provided|attached|available|above|given)", re.I),
@@ -253,15 +256,78 @@ def parse_markers(text: str) -> list[MarkerRef]:
     return markers
 
 
+def _quote_role(text: str, index: int) -> str:
+    """Classify the quote character at *index* as ``open``/``close``/``""``.
+
+    Curly quotes carry their role in the code point. Straight quotes are
+    ambiguous, so neighbouring characters decide: a quote at a word boundary
+    opens, one after a word (or a marker) closes. Apostrophes inside words are
+    ignored so possessives never masquerade as delimiters.
+    """
+    char = text[index]
+    if char not in ('"', "'", "\u201c", "\u201d", "\u2018", "\u2019"):
+        return ""
+    if char in ("\u201c", "\u2018"):
+        return "open"
+    if char in ("\u201d", "\u2019"):
+        prev = text[index - 1] if index > 0 else ""
+        nxt = text[index + 1] if index + 1 < len(text) else ""
+        if char == "\u2019" and prev.isalnum() and nxt.isalnum():
+            return ""  # curly apostrophe, e.g. "company’s"
+        return "close"
+    prev = text[index - 1] if index > 0 else ""
+    nxt = text[index + 1] if index + 1 < len(text) else ""
+    if char == "'" and prev.isalnum() and nxt.isalnum():
+        return ""  # straight apostrophe, e.g. "company's"
+    if not prev or prev.isspace() or prev in "([{-–—":
+        return "open"
+    return "close"
+
+
 def extract_quote(text: str, marker_end: int, window: int = 320) -> str:
     """Return the text supporting a marker ending at ``marker_end``.
 
-    The supporting quote is taken from the sentence(s) immediately after the
-    marker, up to ``window`` characters and cut at a sentence boundary. When
-    the marker ends an answer (nothing meaningful follows), the sentence
-    *before* the marker is used instead.
+    Normally the supporting quote is the sentence immediately *after* the
+    marker, up to ``window`` characters and cut at a sentence boundary. Any
+    marker tokens (and whitespace/dashes) directly after the marker are skipped
+    first, so ``[1][1] "evidence"`` behaves like ``[1] "evidence"``.
+
+    When the marker sits *inside* a quotation -- an unmatched opening quote
+    precedes it and a closing quote follows it -- the enclosing quoted text is
+    the evidence instead, with markers stripped out. A marker immediately
+    followed by a closing quote counts as inside the quote as well. When the
+    marker ends an answer (nothing meaningful follows), the sentence *before*
+    the marker is used as the final fallback.
     """
-    after = text[marker_end : marker_end + window]
+    before_start = max(0, marker_end - window)
+    after_limit = min(len(text), marker_end + window)
+
+    # Find the nearest unmatched opening quote before the marker.
+    opening = -1
+    for index in range(marker_end - 1, before_start - 1, -1):
+        role = _quote_role(text, index)
+        if role == "close":
+            break
+        if role == "open":
+            opening = index
+            break
+
+    if opening >= 0:
+        closing = -1
+        for index in range(marker_end, after_limit):
+            if _quote_role(text, index) == "close":
+                closing = index
+                break
+        if closing >= 0:
+            enclosed = text[opening + 1 : closing]
+            quote = _cut_to_boundary(enclosed, window)
+            quote = _MARKER_RE.sub("", quote)
+            return _PUNCT_EDGE_RE.sub("", quote).strip()
+
+    after = text[marker_end:after_limit]
+    skipped = _AFTER_MARKER_SKIP_RE.match(after)
+    if skipped:
+        after = after[skipped.end() :]
     leading = after.lstrip()
     # A marker followed by a sentence terminator ends its sentence; the
     # supporting evidence is therefore the sentence *before* the marker.

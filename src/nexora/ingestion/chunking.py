@@ -21,6 +21,8 @@ _tokenizer: Any = _UNSET
 
 _BLANK_LINE = re.compile(r"\n[ \t]*\n+")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# A tail cut at a sentence boundary can start with a bare punctuation token.
+_LEADING_SEED_PUNCT_RE = re.compile(r"^[\s.,;:!?)\]-]+")
 
 
 def _get_tokenizer() -> Any:
@@ -142,6 +144,21 @@ def _trim_seed(seed: str, piece: str, chunk_size: int) -> str:
     return seed
 
 
+def _overlap_seed(tail: str, piece: str, chunk_size: int) -> str:
+    """Return a clean overlap seed, dropping leading punctuation-only tokens.
+
+    Stripping is safe: the tail is duplicated from the previous chunk, so the
+    punctuation still lives there. An empty seed simply means no overlap for
+    this chunk. ``_trim_seed`` is re-cleaned because dropping leading words can
+    expose a punctuation token that was not at the front of the raw tail.
+    """
+
+    def clean(seed: str) -> str:
+        return _LEADING_SEED_PUNCT_RE.sub("", seed)
+
+    return clean(_trim_seed(clean(tail), piece, chunk_size))
+
+
 def chunk_document(
     doc: LoadedDocument,
     *,
@@ -172,7 +189,7 @@ def chunk_document(
         tail = ""
         for piece in pieces:
             if not current:
-                candidate = _join(_trim_seed(tail, piece, chunk_size), piece)
+                candidate = _join(_overlap_seed(tail, piece, chunk_size), piece)
                 current = candidate if count_tokens(candidate) <= chunk_size else piece
                 continue
             candidate = _join(current, piece)
@@ -188,7 +205,7 @@ def chunk_document(
                 }
             )
             tail = _tail_tokens(current, overlap)
-            next_chunk = _join(_trim_seed(tail, piece, chunk_size), piece)
+            next_chunk = _join(_overlap_seed(tail, piece, chunk_size), piece)
             current = next_chunk if count_tokens(next_chunk) <= chunk_size else piece
 
         if current:

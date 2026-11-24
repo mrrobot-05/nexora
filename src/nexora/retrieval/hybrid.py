@@ -52,10 +52,13 @@ def reciprocal_rank_fusion(
         raise ValueError("rrf_k must be >= 0")
     scores: dict[str, float] = {}
     for leg in legs:
+        # A repeated id in one leg must not advance the rank of later ids:
+        # rank the distinct ids, in first-seen order, from 1..n.
+        unique_leg = dict.fromkeys(leg)
         seen: set[str] = set()
-        for rank, chunk_id in enumerate(leg, start=1):
+        for rank, chunk_id in enumerate(unique_leg, start=1):
             if chunk_id in seen:
-                continue
+                continue  # second line of defence; dedup above is authoritative
             seen.add(chunk_id)
             scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + rank)
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
