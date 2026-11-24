@@ -1,7 +1,8 @@
-"""Shared, defensive pytest fixtures for Nexora.
+"""Shared pytest fixtures for Nexora.
 
-Collection must never break because an optional dependency (PyMuPDF, python-docx,
-FastAPI) is missing: those fixtures skip themselves instead of failing at import.
+Only genuinely optional third-party parsers (PyMuPDF, python-docx) have skipping
+fixtures. FastAPI is a required dependency: the API client fixture builds the
+real app and fails loudly if that breaks.
 """
 
 from __future__ import annotations
@@ -89,18 +90,18 @@ def sample_docx_file(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client():
-    """Placeholder API test client — skipped until stage 7 exposes an app object."""
-    try:
-        from nexora.api import app as app_module
-    except Exception as exc:  # pragma: no cover - defensive during Stage 1
-        pytest.skip(f"FastAPI app not importable yet: {exc}")
-    app_obj = getattr(app_module, "app", None)
-    if app_obj is None:
-        pytest.skip("FastAPI app factory is a stage-7 stub; no ASGI app exposed yet")
-    fastapi_testclient = pytest.importorskip(
-        "fastapi.testclient", reason="fastapi is not installed"
-    )
-    return fastapi_testclient.TestClient(app_obj)
+    """TestClient for the real ASGI app; construction errors fail the suite.
+
+    FastAPI is a required dependency, so there is nothing optional to skip
+    here. Building the app normally is the point of this fixture: a broken
+    import or factory must be reported, not hidden behind pytest.skip.
+    """
+    from fastapi.testclient import TestClient
+
+    from nexora.api.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        yield test_client
 
 
 # --- Stage 7 API fixtures (additive; the fixtures above are unchanged) -----

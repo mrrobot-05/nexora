@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import pandas as pd
@@ -183,11 +183,46 @@ def provider_tone(provider: Any) -> str:
     return "warning"
 
 
+def prune_doc_filter(
+    selected_ids: Iterable[Any] | None,
+    existing_ids: Iterable[Any] | None,
+) -> list[str]:
+    """Keep known document ids once each, preserving the selection order.
+
+    A document filter can outlive the document it refers to. Passing the
+    persisted selection through this helper drops deleted ids (so retrieval
+    never filters on an id that cannot match) and collapses duplicates without
+    reordering the ids the user still wants. Missing values are tolerated.
+    """
+    existing = {str(doc_id) for doc_id in existing_ids or ()}
+    kept: list[str] = []
+    seen: set[str] = set()
+    for item in selected_ids or ():
+        doc_id = str(item)
+        if doc_id in existing and doc_id not in seen:
+            seen.add(doc_id)
+            kept.append(doc_id)
+    return kept
+
+
+def keys_for_deleted_doc(doc_id: Any) -> list[str]:
+    """Session-state keys owned by one document, to purge when it is deleted."""
+    suffix = str(doc_id)
+    return [
+        f"nx_chunks_{suffix}",
+        f"nx_confirm_delete_{suffix}",
+        f"nx_delete_{suffix}",
+        f"nx_load_chunks_{suffix}",
+    ]
+
+
 __all__ = [
     "build_trace_dataframe",
     "confidence_label",
     "format_bytes",
+    "keys_for_deleted_doc",
     "provider_tone",
+    "prune_doc_filter",
     "render_markers_to_html",
     "status_tone",
     "summarise_validation",

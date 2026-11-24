@@ -10,7 +10,9 @@ from frontend.ui_helpers import (
     build_trace_dataframe,
     confidence_label,
     format_bytes,
+    keys_for_deleted_doc,
     provider_tone,
+    prune_doc_filter,
     render_markers_to_html,
     status_tone,
     summarise_validation,
@@ -132,6 +134,34 @@ def test_provider_tone() -> None:
     assert provider_tone({"available": True, "healthy": False}) == "warning"
     assert provider_tone({"available": False, "healthy": False}) == "neutral"
     assert provider_tone({}) == "neutral"
+
+
+def test_prune_doc_filter_drops_stale_ids_and_duplicates() -> None:
+    existing = {"doc-1", "doc-3"}
+    assert prune_doc_filter(["doc-3", "doc-1", "doc-2", "doc-3", "doc-1"], existing) == [
+        "doc-3",
+        "doc-1",
+    ]
+    assert prune_doc_filter(["doc-1", "doc-1"], existing) == ["doc-1"]
+
+
+def test_prune_doc_filter_no_op_and_missing_values() -> None:
+    assert prune_doc_filter(["doc-1", "doc-2"], ["doc-2", "doc-1"]) == ["doc-1", "doc-2"]
+    assert prune_doc_filter([], ["doc-1"]) == []
+    assert prune_doc_filter(None, None) == []
+    assert prune_doc_filter(["doc-1"], []) == []
+
+
+def test_keys_for_deleted_doc_covers_every_per_document_key() -> None:
+    keys = keys_for_deleted_doc("doc-1")
+    assert keys == [
+        "nx_chunks_doc-1",
+        "nx_confirm_delete_doc-1",
+        "nx_delete_doc-1",
+        "nx_load_chunks_doc-1",
+    ]
+    assert len(keys) == len(set(keys))  # no duplicate keys to pop
+    assert keys_for_deleted_doc("doc-1") == keys  # deterministic across calls
 
 
 def test_app_source_parses_and_uses_no_experimental_apis() -> None:

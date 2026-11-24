@@ -10,13 +10,13 @@ Nexora is a local-first document question-answering service. It retrieves eviden
 ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E)
 ![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
-![tests](https://img.shields.io/badge/tests-441%20passed%2C%204%20skipped-brightgreen)
+![tests](https://img.shields.io/badge/tests-504%20passed%2C%204%20skipped-brightgreen)
 
 All badges are static. The test count is the real result of the command in [Testing](#testing); no CI status is shown because this build has no CI service attached.
 
 ## Why this exists / what makes it non-trivial
 
-- **Score-incomparable legs, fused by rank.** Chroma cosine similarity is in `[0, 1]`; BM25 scores are unbounded and often negative. Nexora fuses 1-based ranks with `score(c) = sum(1 / (60 + rank))`, so no min-max calibration is needed and the result is deterministic.
+- **Score-incomparable legs, fused by rank.** Chroma returns `1 - cosine_distance`; with cosine distance in `[0, 2]` that similarity is in `[-1, 1]`, while BM25 scores are unbounded and often negative. Nexora fuses 1-based ranks with `score(c) = sum(1 / (60 + rank))`, so no min-max calibration is needed and the result is deterministic.
 - **Grading drives an actual loop.** A heuristic score (`0.55 * fused + 0.30 * lexical + 0.15 * title`) decides whether evidence is sufficient; when it is not, a rewrite node reformulates the query and retrieval runs again, within a bounded budget.
 - **Citations are checked, not trusted.** Every `[n]` marker is resolved against its numbered passage, and the following quote is verified against **that cited chunk only** — first exactly after whitespace normalization, then by token-set containment and bigram Jaccard at a `0.8` threshold. Short quotes of fewer than six content tokens must match exactly.
 - **Abstention is an output, not a failure.** A fixed message with `confidence = 0.0` and no citations is returned when evidence, grounding or trust checks fail; a provider outage becomes an abstained HTTP 200 rather than a 500.
@@ -186,6 +186,11 @@ make dev      # FastAPI on http://127.0.0.1:8000 (docs at /docs)
 make ui       # Streamlit on http://127.0.0.1:8501 (second terminal)
 ```
 
+The API uses port 8000 and the UI port 8501 in both these targets and
+`docker-compose.yml`. If you open the UI at `http://127.0.0.1:8501`, copy
+`.env.example` to `.env` before starting the API: it allows both `localhost`
+and `127.0.0.1` as CORS origins (the built-in default allows only `localhost`).
+
 In PowerShell (or any shell without `make`):
 
 ```powershell
@@ -256,10 +261,10 @@ The response is a `QueryResponse` with the answer, numbered citations, a heurist
   "abstained":false,
   "validation":{"passed":true,"citation_parse_ok":true,"quote_match_ratio":1.0,
     "unsupported_claim_ratio":0.0,"injection_detected":false,"reasons":[]},
-  "trace_id":"tr_...","latency_ms":17.6}
+  "trace_id":"tr_...","latency_ms":17.6,"degraded":false}
 ```
 
-That shape is the documented contract; the exact answer text depends on the provider. With the mock provider it is deterministic extractive text drawn from the retrieved passages. A live smoke test of this endpoint is recorded in [Verification status](#verification-status).
+That shape is the documented contract; the exact answer text depends on the provider. The optional `degraded` flag defaults to `false` and is `true` when every real LLM provider failed and the answer came from the deterministic fallback — the UI warns that such an answer is not trustworthy. With the mock provider it is deterministic extractive text drawn from the retrieved passages. A live smoke test of this endpoint is recorded in [Verification status](#verification-status).
 
 ## Using it
 
@@ -357,7 +362,14 @@ $env:PYTHONPATH='src'
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The full suite currently reports **441 passed, 4 skipped** (45.90 s in the final verification run). It covers four layers:
+Lint (`ruff check` and `ruff format --check`) and type checking (`mypy src`) run as
+their own hard CI steps, not inside pytest: a missing or broken tool can never
+turn the test suite green by skipping. `make check` runs lint, typecheck and
+tests locally in the same order.
+
+The full suite reports over 440 passing tests and 4 skips; the exact count from
+this verification run is in [Verification status](#verification-status). It
+covers four layers:
 
 - **Unit** — `test_config.py`, `test_bm25.py`, `test_embeddings.py`, `test_citations.py`, `test_injection.py`, `test_eval_metrics.py`, `test_llm_router.py`, `test_llm_providers.py`, `test_security.py`, `test_logging.py`, `test_tracing.py`.
 - **Integration** — `test_ingestion_pipeline.py`, `test_indexing_integration.py`, `test_hybrid_retrieval.py`, `test_graph_integration.py`, `test_golden_dataset.py`, `test_storage.py`.
@@ -427,7 +439,7 @@ This section records what was actually observed in this build, so the claims abo
 
 | Item | How it was verified |
 | --- | --- |
-| Test suite | `.\.venv\Scripts\python.exe -m pytest -q` → `441 passed, 4 skipped in 45.90s` (same result before and after the formatting pass) |
+| Test suite | `.\.venv\Scripts\python.exe -m pytest -q` → `504 passed, 4 skipped in 46.99s` (final verification run, after the UI/docs fixes and the `degraded` signal landed) |
 | Environment | `python scripts/dev_check.py` → `RESULT: PASS (7/7 checks, 0 warning(s))`, 30/30 packages installed, 49 settings fields |
 | Live API smoke test | uvicorn started locally; `GET /health` returned 200 with 5 documents, 30 chunks, BGE embedder and only `mock` available; `POST /api/v1/query` returned 200 with 3 verified citations, `confidence = 0.7201`, `abstained = false`, a trace ID and `latency_ms = 553.2114` |
 | Real BGE model | Doctor reports it cached at `~/.cache/huggingface/hub/models--BAAI--bge-small-en-v1.5` (128.3 MB measured); ablation was run with `--embedding-backend sentence_transformers` |

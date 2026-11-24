@@ -68,7 +68,7 @@ All shapes are Pydantic models in `nexora.api.schemas`; the frozen domain models
   "abstained":false,
   "validation":{"passed":true,"citation_parse_ok":true,"quote_match_ratio":1.0,
     "unsupported_claim_ratio":0.0,"injection_detected":false,"reasons":[]},
-  "trace_id":"tr_...","latency_ms":17.6}
+  "trace_id":"tr_...","latency_ms":17.6,"degraded":false}
 
 // TraceListResponse item (TraceSummary)
 {"trace_id":"tr_...","query":"refund window","abstained":false,"confidence":0.83,
@@ -96,9 +96,12 @@ All shapes are Pydantic models in `nexora.api.schemas`; the frozen domain models
  "providers":{"requests":1,"successes":1,"failures":0, /* ...router counters */}}
 ```
 
-A provider outage never becomes a 500: `POST /api/v1/query` returns 200 with
-`abstained:true`, empty `citations`, `confidence:0.0` and an honest abstention
-message. Unknown `doc_ids` filters abstain the same way.
+`degraded` defaults to `false`. It is `true` only when every real LLM provider
+failed and the answer came from the deterministic fallback; clients should show
+it as a warning and not treat that answer as trustworthy. A provider outage
+never becomes a 500: `POST /api/v1/query` returns 200 with `abstained:true`,
+empty `citations`, `confidence:0.0` and an honest abstention message. Unknown
+`doc_ids` filters abstain the same way.
 
 ## Evaluation
 
@@ -127,6 +130,14 @@ dict, initialised lazily) guarded by an `asyncio.Lock` for admission. The last
 registry (not only from storage). `GET /runs` merges in-flight jobs at the
 front with `status:"running"` and `metrics:{}` so the UI can show progress;
 persisted rows carry no `status` field (`EvalRun.from_dict` ignores it).
+
+**In-flight jobs are not persisted.** Only successfully completed runs are
+written to the SQLite `eval_runs` table; running (and failed) jobs exist only in
+the in-memory registry. A restart while a run is still `running` discards that
+job: its `run_id` can no longer be polled and no result will appear in history.
+Clients should re-POST `/api/v1/evaluation/run` after a restart instead of
+polling the lost id; previously completed runs remain readable from `/runs` and
+`/runs/{run_id}`.
 
 ```jsonc
 // POST /api/v1/evaluation/run  { "name": "smoke", "limit": 8 }

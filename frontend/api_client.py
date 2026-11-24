@@ -147,6 +147,7 @@ class QueryResult:
     validation: dict[str, Any] = field(default_factory=dict)
     trace_id: str = ""
     latency_ms: float = 0.0
+    degraded: bool = False
 
     @classmethod
     def from_dict(cls, data: Any) -> QueryResult:
@@ -159,6 +160,7 @@ class QueryResult:
             validation=_as_mapping(d.get("validation")),
             trace_id=str(d.get("trace_id") or ""),
             latency_ms=float(_number(d.get("latency_ms"), 0.0)),
+            degraded=bool(d.get("degraded", False)),
         )
 
 

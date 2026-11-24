@@ -23,7 +23,9 @@ try:  # package import (pytest / `python -m streamlit run` from the repo root)
         build_trace_dataframe,
         confidence_label,
         format_bytes,
+        keys_for_deleted_doc,
         provider_tone,
+        prune_doc_filter,
         render_markers_to_html,
         status_tone,
         summarise_validation,
@@ -34,7 +36,9 @@ except ModuleNotFoundError:  # pragma: no cover - `streamlit run frontend/app.py
         build_trace_dataframe,
         confidence_label,
         format_bytes,
+        keys_for_deleted_doc,
         provider_tone,
+        prune_doc_filter,
         render_markers_to_html,
         status_tone,
         summarise_validation,
@@ -58,6 +62,13 @@ EVAL_METRICS = (
     ("Abstention accuracy", ("abstention_accuracy", "abstain_accuracy")),
 )
 DOCUMENT_COLUMNS = ("Filename", "Status", "Pages", "Chunks", "Size", "Created")
+STALE_FILTER_MESSAGE = (
+    "That filter referred to a deleted document; filtering by the remaining documents"
+)
+DEGRADED_ANSWER_MESSAGE = (
+    "All LLM providers failed; this response was produced by a deterministic fallback "
+    "and should not be trusted as an answer."
+)
 
 INK_CSS = """
 :root {
@@ -339,6 +350,8 @@ def render_answer_with_citations(answer: str, citations: list[Any]) -> None:
 
 def _render_answer(result: QueryResult, client: NexoraClient) -> None:
     """Render one assistant turn: answer, confidence, sources and trace."""
+    if result.degraded:
+        st.warning(DEGRADED_ANSWER_MESSAGE, icon="⚠️")
     render_answer_with_citations(result.answer, result.citations)
     confidence = max(0.0, min(1.0, result.confidence))
     st.progress(confidence, text=f"Confidence {confidence:.0%} · {confidence_label(confidence)}")
@@ -390,8 +403,15 @@ def _render_answer(result: QueryResult, client: NexoraClient) -> None:
                     st.bar_chart(frame.set_index("node")["duration_ms"])
             else:
                 st.caption("No node timings were recorded for this trace.")
-            validation = _as_mapping(trace.get("validation"))
-            diagnostics = summarise_validation(validation)
+        validation = _as_mapping(trace.get("validation")) if trace else {}
+        diagnostics = summarise_validation(validation)
+        if result.abstained:
+            # Show why this answer was refused even before the trace is loaded.
+            for reason in _as_mapping(result.validation).get("reasons", []) or []:
+                text = str(reason).strip()
+                if text and text not in diagnostics:
+                    diagnostics.append(text)
+        if diagnostics:
             st.markdown("**Validation**")
             for line in diagnostics:
                 st.caption(f"• {line}")
@@ -401,21 +421,45 @@ def _as_mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _filter_ids(selected: Any, documents: list[Any]) -> list[str]:
+    """Normalise filter values to document ids (older sessions stored labels)."""
+    label_to_id = {f"{doc.filename} · {str(doc.doc_id)[:8]}": str(doc.doc_id) for doc in documents}
+    return [str(label_to_id.get(str(item), str(item))) for item in (selected or [])]
+
+
+def _prune_stale_filter(documents: list[Any]) -> None:
+    """Drop deleted ids from the filter before any widget is instantiated.
+
+    Mutating a widget's session-state key after that widget has been created in
+    the same run raises in Streamlit, so this must run from ``main`` (right
+    after documents are refreshed), never from a button handler.
+    """
+    existing = {str(doc.doc_id) for doc in documents}
+    current = _filter_ids(st.session_state.get("nx_doc_filter"), documents)
+    pruned = prune_doc_filter(current, existing)
+    if pruned == current:
+        return
+    st.session_state["nx_doc_filter"] = pruned
+    if any(item not in existing for item in current):
+        st.toast(STALE_FILTER_MESSAGE)
+
+
 def render_ask_tab(client: NexoraClient, documents: list[Any]) -> None:
     """Chat interface with a persisted top-k slider and document filter."""
     st.subheader("Ask", anchor="ask")
     with st.container(border=True):
         top_column, filter_column = st.columns([1, 3])
         top_column.slider("Top-k results", min_value=1, max_value=20, key="nx_top_k")
-        label_to_id = {f"{doc.filename} · {doc.doc_id[:8]}": doc.doc_id for doc in documents}
-        selected = filter_column.multiselect(
+        options = [str(doc.doc_id) for doc in documents]
+        labels = {str(doc.doc_id): f"{doc.filename} · {str(doc.doc_id)[:8]}" for doc in documents}
+        filter_column.multiselect(
             "Filter documents",
-            options=list(label_to_id),
+            options=options,
+            format_func=lambda value: labels.get(str(value), str(value)),
             key="nx_doc_filter",
-            disabled=not label_to_id,
+            disabled=not options,
             help="Leave empty to search every indexed document.",
         )
-        doc_ids = [label_to_id[label] for label in selected if label in label_to_id]
 
     for message in list(st.session_state["nx_messages"]):
         with st.chat_message(message["role"]):
@@ -427,6 +471,12 @@ def render_ask_tab(client: NexoraClient, documents: list[Any]) -> None:
     prompt = st.chat_input("Ask a grounded question about your documents…")
     if not prompt:
         return
+    # Defensive: never send a filter id for a document that has been deleted.
+    existing = {str(doc.doc_id) for doc in documents}
+    raw_ids = _filter_ids(st.session_state.get("nx_doc_filter"), documents)
+    doc_ids = prune_doc_filter(raw_ids, existing)
+    if any(item not in existing for item in raw_ids):
+        st.toast(STALE_FILTER_MESSAGE)
     st.session_state["nx_messages"].append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -493,6 +543,7 @@ def render_documents_tab(client: NexoraClient, documents: list[Any], info: Any |
     if uploads:
         seen: list[str] = st.session_state["nx_uploaded_seen"]
         changed = False
+        deduped_ids: list[str] = []
         for upload in uploads:
             marker = f"{upload.name}:{upload.size}"
             if marker in seen:
@@ -511,10 +562,18 @@ def render_documents_tab(client: NexoraClient, documents: list[Any], info: Any |
                 continue
             if response.get("dedupe"):
                 st.toast(f"Already indexed: {upload.name}")
+                # A deduped document can have stale per-document state (e.g. an
+                # earlier delete followed by a re-upload of the same digest).
+                deduped_id = str(_as_mapping(response.get("document")).get("doc_id") or "")
+                if deduped_id:
+                    deduped_ids.append(deduped_id)
             else:
                 st.toast(f"Uploaded {upload.name} · {response.get('chunks', 0)} chunks")
         if changed:
             st.session_state["nx_documents"] = safe_call("Documents", client.list_documents) or []
+            for doc_id in deduped_ids:
+                for key in keys_for_deleted_doc(doc_id):
+                    st.session_state.pop(key, None)
             st.rerun()
 
     if not documents:
@@ -560,10 +619,12 @@ def render_documents_tab(client: NexoraClient, documents: list[Any], info: Any |
                     )
                     if deleted is not None:
                         st.toast(f"Deleted {doc.filename}")
-                        st.session_state.pop(confirm_key, None)
-                        st.session_state["nx_documents"] = (
-                            safe_call("Documents", client.list_documents) or []
-                        )
+                        remaining = safe_call("Documents", client.list_documents) or []
+                        st.session_state["nx_documents"] = remaining
+                        for key in keys_for_deleted_doc(doc.doc_id):
+                            st.session_state.pop(key, None)
+                        # main() prunes nx_doc_filter against `remaining` on the
+                        # next rerun, before the multiselect is instantiated.
                         st.rerun()
             with st.expander(f"View chunks ({doc.chunks})", expanded=False):
                 if st.button("Load chunks", key=f"nx_load_chunks_{doc.doc_id}"):
@@ -711,8 +772,11 @@ def main() -> None:
 
     client = get_client()
     health = safe_call("Health", client.health)
-    documents = safe_call("Documents", client.list_documents) or []
+    fetched = safe_call("Documents", client.list_documents)
+    documents = fetched if fetched is not None else []
     st.session_state["nx_documents"] = documents
+    if fetched is not None:
+        _prune_stale_filter(documents)
     info = safe_call("System info", client.system_info) if health else None
     render_sidebar(health, documents, info)
 

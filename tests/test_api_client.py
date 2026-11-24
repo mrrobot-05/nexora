@@ -196,6 +196,13 @@ def test_query_posts_body_and_parses_result(client: NexoraClient) -> None:
         assert result.latency_ms == 123.5
 
 
+def test_query_result_parses_degraded_signal_tolerantly() -> None:
+    payload = _query_payload()
+    assert QueryResult.from_dict(payload).degraded is False
+    assert QueryResult.from_dict({**payload, "degraded": True}).degraded is True
+    assert QueryResult.from_dict({"answer": "a"}).degraded is False
+
+
 def test_query_allows_none_filters(client: NexoraClient) -> None:
     with respx.mock(assert_all_called=True) as router:
         route = router.post(f"{V1}/query").mock(
@@ -435,6 +442,7 @@ def test_from_dict_tolerates_missing_and_extra_fields() -> None:
     result = QueryResult.from_dict({"answer": "a", "bogus": 3})
     assert result.citations == []
     assert result.confidence == 0.0
+    assert result.degraded is False
     assert result.validation == {}
     assert SystemInfo.from_dict({}).providers == []
     assert TraceSummary.from_dict({"trace_id": "t"}).latency_ms == 0.0

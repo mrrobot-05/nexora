@@ -57,7 +57,7 @@ Each assistant answer shows:
 1. The answer text with `[n]` markers converted to styled citation chips.
 2. A confidence meter (`st.progress`) with the numeric score and a
    low/medium/high label.
-3. An abstention warning when the system refused to guess.
+3. An abstention warning when the system refused to guess, and a separate warning when the backend marks the answer `degraded` (all real LLM providers failed, so the answer is a deterministic fallback).
 4. A "Sources (n)" expander with `filename · page · section` and the verbatim
    quote in a blockquote.
 5. A "Trace" expander: clicking "Load trace" fetches
@@ -85,7 +85,9 @@ with `wait_for_eval()` (1 s interval, 120 s deadline). A history table lists
 all runs. Selecting one shows metric cards (recall@k, MRR, nDCG@k,
 faithfulness, citation precision/recall and abstention accuracy), a per-case
 dataframe with green PASS / red FAIL styling, and a JSON download of the full
-run payload. With no runs, the tab explains `make eval`.
+run payload. With no runs, the tab explains `make eval`. In-flight runs live
+only in memory: a backend restart discards them (completed runs stay in
+history), so re-POST a run after a restart rather than polling its old id.
 
 ## State model
 

@@ -53,6 +53,8 @@ jobs:
           restore-keys: ${{ runner.os }}-hf-
       - name: Install project with dev extras
         run: uv pip install --system -e ".[dev]"
+      - name: Mypy typecheck
+        run: mypy src
       - name: Pytest
         run: pytest -q --maxfail=1 -p no:cacheprovider
       - name: Upload reports
