@@ -35,6 +35,15 @@ def test_system_prompt_states_every_concision_rule() -> None:
         assert phrase in SYSTEM_ANSWER, phrase
 
 
+def test_system_prompt_states_question_alignment_and_list_precedence() -> None:
+    # q030: a genuine quote can still answer the wrong question.
+    assert "actually answers the question" in SYSTEM_ANSWER
+    assert "adjacent topic" in SYSTEM_ANSWER
+    assert "rule 9's list exception is the only" in SYSTEM_ANSWER.lower()
+    # The offline provider's abstention sentinel must stay out of the prompt.
+    assert "abstain" not in SYSTEM_ANSWER.lower()
+
+
 def test_context_markers_remain_intact_in_answer_prompt() -> None:
     messages = build_answer_prompt("What is the refund window?", '[1] "Refunds take 30 days."')
     assert messages[0].content == SYSTEM_ANSWER

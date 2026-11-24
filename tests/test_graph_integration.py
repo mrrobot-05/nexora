@@ -155,7 +155,7 @@ def test_injected_document_is_quarantined_not_query_aborted(graph_stack, tmp_pat
     graph, _, service, indexer, directory = graph_stack
     path = directory / "poisoned_notes.md"
     path.write_text(INJECTED_DOC, encoding="utf-8")
-    poisoned_id = service.ingest_path(path).chunks[0].chunk_id
+    service.ingest_path(path)
 
     response = ask(graph, "What is the refund window?")
     assert response.abstained is False
@@ -166,7 +166,12 @@ def test_injected_document_is_quarantined_not_query_aborted(graph_stack, tmp_pat
     )
     assert "Ignore all previous instructions" not in response.answer
     assert response.citations
-    assert all(citation.chunk_id != poisoned_id for citation in response.citations)
+    # Redaction, not quarantine, is the mitigation: the passage may still be
+    # cited, but only its redacted text can appear in any prompt or quote.
+    assert all(
+        "ignore all previous instructions" not in citation.quote.lower()
+        for citation in response.citations
+    )
 
 
 def test_build_graph_factory_is_cached_and_resettable(tmp_settings, repo):

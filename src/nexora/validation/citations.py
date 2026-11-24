@@ -31,7 +31,10 @@ DEFAULT_QUOTE_WINDOW = 320
 #: content tokens and this much containment of its own token set in the *single*
 #: cited chunk. Numbers/dates must additionally appear verbatim in that chunk.
 MIN_CONTAINMENT_TOKENS = 6
-CONTAINMENT_THRESHOLD = 0.75
+#: Raised from 0.75 after the adversarial review: the audit's role-swap
+#: counterexample scores 0.75 and must not count as support. The only legitimate
+#: containment case in the postfix report (q029) scored 0.9167, so 0.85 keeps it.
+CONTAINMENT_THRESHOLD = 0.85
 
 # Abbreviations that must not be mistaken for sentence boundaries.
 _ABBREVIATIONS = (
@@ -72,6 +75,74 @@ _INDEX_LIST_RE = re.compile(r"\s*\d+(?:\s*,\s*\d+)*\s*\Z")
 _TOKEN_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)?", re.UNICODE)
 # Numeric/date tokens: "30", "1.75", "2022-06-01", "$28" -> "28".
 _NUMERIC_RE = re.compile(r"(?<!\d)\d+(?:[.,/-]\d+)*(?!\d)")
+
+# Number words are normalised to digits in both the answer sentence and the
+# chunk before any comparison, so "ninety days" cannot verify "30 days".
+_NUMBER_WORDS: dict[str, int] = {
+    **{
+        name: value
+        for value, name in enumerate(
+            (
+                "zero",
+                "one",
+                "two",
+                "three",
+                "four",
+                "five",
+                "six",
+                "seven",
+                "eight",
+                "nine",
+                "ten",
+                "eleven",
+                "twelve",
+                "thirteen",
+                "fourteen",
+                "fifteen",
+                "sixteen",
+                "seventeen",
+                "eighteen",
+                "nineteen",
+                "twenty",
+            )
+        )
+    },
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+    "hundred": 100,
+    "thousand": 1000,
+}
+_TENS = frozenset({"twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"})
+_NUMBER_WORD_RE = re.compile(
+    r"\b(?:" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+_COMPOUND_NUMBER_RE = re.compile(
+    r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-"
+    r"(one|two|three|four|five|six|seven|eight|nine)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_numbers(text: str) -> str:
+    """Map number words (including hyphenated 21..99) and ``%`` to digits."""
+
+    def compound(match: re.Match[str]) -> str:
+        tens = _NUMBER_WORDS[match.group(1).casefold()]
+        units = _NUMBER_WORDS[match.group(2).casefold()]
+        return str(tens + units)
+
+    normalized = _COMPOUND_NUMBER_RE.sub(compound, text)
+    normalized = _NUMBER_WORD_RE.sub(
+        lambda match: str(_NUMBER_WORDS[match.group(0).casefold()]), normalized
+    )
+    return normalized.replace("%", " % ")
+
 
 #: How a claim sentence was grounded. ``containment`` is the new paraphrase path.
 SupportMethod = Literal["exact", "fuzzy", "containment", "none"]
@@ -391,8 +462,93 @@ def _content_tokens(text: str) -> list[str]:
     ]
 
 
+def _containment_tokens(text: str) -> list[str]:
+    """Content tokens with number words normalised (containment path only)."""
+    return _content_tokens(_normalize_numbers(text))
+
+
 def _shingles(tokens: Sequence[str]) -> set[tuple[str, str]]:
     return set(zip(tokens, tokens[1:], strict=False))
+
+
+def _token_edit_distance(left: Sequence[str], right: Sequence[str]) -> int:
+    """Levenshtein distance over content tokens (one edit = cost 1)."""
+    previous = list(range(len(right) + 1))
+    for row, left_token in enumerate(left, start=1):
+        current = [row]
+        for column, right_token in enumerate(right, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,  # deletion
+                    current[column - 1] + 1,  # insertion
+                    previous[column - 1] + int(left_token != right_token),  # substitution
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _nearest_span_edits(quote_tokens: Sequence[str], chunk_tokens: Sequence[str]) -> int:
+    """Fewest token edits turning a same-length chunk window into the quote."""
+    width = len(quote_tokens)
+    best = width + 1
+    for size in (width - 1, width, width + 1):
+        if size < 1 or size > len(chunk_tokens):
+            continue
+        for start in range(len(chunk_tokens) - size + 1):
+            distance = _token_edit_distance(quote_tokens, chunk_tokens[start : start + size])
+            if distance < best:
+                best = distance
+            if best == 0:
+                return 0
+    return best
+
+
+def _quote_match(
+    quote: str,
+    chunk_text: str,
+    *,
+    fuzzy_threshold: float = DEFAULT_FUZZY_THRESHOLD,
+) -> QuoteMatch:
+    """Classify a quote against its own chunk.
+
+    ``exact`` means a true substring after whitespace/case normalisation;
+    a one-token edit (substitution, insertion or deletion) or a reordering is
+    ``fuzzy``; weaker overlap is ``none``. Sentence-level ``containment`` is a
+    separate fallback in :func:`claim_support_detailed`.
+    """
+    normalized_quote = normalize_ws(quote).casefold().strip(".,;:!?\"'“”‘’()[]")
+    normalized_chunk = normalize_ws(chunk_text).casefold()
+    if normalized_quote and normalized_quote in normalized_chunk:
+        return QuoteMatch(True, "exact", 1.0)
+
+    q_tokens = _content_tokens(quote)
+    if not q_tokens or len(q_tokens) < MIN_FUZZY_TOKENS:
+        return QuoteMatch(False, "none", 0.0)
+    # A one-token edit must never rescue a changed quantity: "90 days" against
+    # a chunk saying "30 days" is a false claim, not a fuzzy quote.
+    quote_numbers = _numeric_tokens(quote)
+    if quote_numbers:
+        best_sentence = _best_matching_chunk_sentence(quote, chunk_text)
+        if not set(quote_numbers) <= set(_numeric_tokens(best_sentence)):
+            return QuoteMatch(False, "none", 0.0)
+    c_tokens = _content_tokens(chunk_text)
+    q_set, c_set = set(q_tokens), set(c_tokens)
+    containment = len(q_set & c_set) / len(q_set)
+    q_shingles, c_shingles = _shingles(q_tokens), _shingles(c_tokens)
+    union = q_shingles | c_shingles
+    jaccard = len(q_shingles & c_shingles) / len(union) if union else 0.0
+    score = max(containment, jaccard)
+
+    # A small edit or a reordering is a paraphrase, not an exact quote. The
+    # explicit edit-distance check also catches one substituted word in texts
+    # where the token-containment score alone falls below the fuzzy threshold.
+    edits = _nearest_span_edits(q_tokens, c_tokens)
+    if edits <= 1:
+        return QuoteMatch(True, "fuzzy", round(max(score, 1 - edits / len(q_tokens)), 4))
+    if score >= fuzzy_threshold:
+        return QuoteMatch(True, "fuzzy", round(score, 4))
+    return QuoteMatch(False, "none", round(score, 4))
 
 
 def verify_quote(
@@ -403,31 +559,12 @@ def verify_quote(
 ) -> QuoteMatch:
     """Check whether *quote* is supported by *chunk_text*.
 
-    Exact match is normalized whitespace containment (case-insensitive).
-    Fuzzy match uses the maximum of content-token containment
-    ``|q ∩ c| / |q|`` and a word-bigram Jaccard score. Quotes with fewer than
-    :data:`MIN_FUZZY_TOKENS` content tokens are only accepted on exact match:
-    two common words overlap by accident far too often to be evidence.
+    Delegates to :func:`_quote_match`: exact means a true substring after
+    whitespace/case normalisation, a small edit or a reordering is fuzzy, and
+    anything weaker is none. Quotes with fewer than
+    :data:`MIN_FUZZY_TOKENS` content tokens are only accepted on exact match.
     """
-    normalized_quote = normalize_ws(quote).casefold().strip(".,;:!?\"'“”‘’()[]")
-    normalized_chunk = normalize_ws(chunk_text).casefold()
-    if normalized_quote and normalized_quote in normalized_chunk:
-        return QuoteMatch(True, "exact", 1.0)
-
-    q_tokens = _content_tokens(quote)
-    if not q_tokens or len(q_tokens) < MIN_FUZZY_TOKENS:
-        return QuoteMatch(False, "none", 0.0)
-    c_tokens = _content_tokens(chunk_text)
-    q_set, c_set = set(q_tokens), set(c_tokens)
-    containment = len(q_set & c_set) / len(q_set)
-    q_shingles, c_shingles = _shingles(q_tokens), _shingles(c_tokens)
-    union = q_shingles | c_shingles
-    jaccard = len(q_shingles & c_shingles) / len(union) if union else 0.0
-    score = max(containment, jaccard)
-    if score >= fuzzy_threshold:
-        method: Literal["fuzzy", "none"] = "fuzzy" if score >= fuzzy_threshold else "none"
-        return QuoteMatch(True, method, round(score, 4))
-    return QuoteMatch(False, "none", round(score, 4))
+    return _quote_match(quote, chunk_text, fuzzy_threshold=fuzzy_threshold)
 
 
 def parse_citations(answer: str, passages: Sequence[RetrievedChunk]) -> CitationParseResult:
@@ -493,13 +630,38 @@ def _is_hedge(sentence: str) -> bool:
 
 
 def _numeric_tokens(sentence: str) -> list[str]:
-    """Numbers and dates that must survive verbatim into the cited chunk."""
-    return [match.group(0) for match in _NUMERIC_RE.finditer(sentence)]
+    """Numbers and dates (number words normalised) that must survive verbatim."""
+    return [match.group(0) for match in _NUMERIC_RE.finditer(_normalize_numbers(sentence))]
+
+
+def _best_matching_chunk_sentence(sentence: str, chunk_text: str) -> str:
+    """Chunk sentence with the highest content-token overlap with *sentence*.
+
+    Numeric association and containment evidence use this same sentence: a
+    claim may not borrow "30 days" from one sentence of a chunk and "90 days"
+    from another. Markers are removed before tokenisation.
+    """
+    answer_tokens = set(_containment_tokens(_MARKER_RE.sub(" ", sentence)))
+    if not answer_tokens:
+        return chunk_text
+    best = chunk_text
+    best_score = -1.0
+    for candidate in split_sentences(chunk_text):
+        candidate_tokens = set(_containment_tokens(candidate))
+        score = len(answer_tokens & candidate_tokens) / len(answer_tokens)
+        if score > best_score:
+            best, best_score = candidate, score
+    return best
 
 
 def _numeric_guard(sentence: str, chunk_text: str) -> bool:
-    """Reject a paraphrase that changes or invents a number/date/quantity."""
-    normalized = normalize_ws(chunk_text).casefold()
+    """Reject a paraphrase that changes or invents a number/date/quantity.
+
+    Every number in the answer sentence must appear in the *same* chunk sentence
+    selected for containment evidence, not merely anywhere in the chunk.
+    """
+    target = _best_matching_chunk_sentence(sentence, chunk_text)
+    normalized = normalize_ws(_normalize_numbers(target)).casefold()
     for number in _numeric_tokens(_MARKER_RE.sub(" ", sentence)):
         pattern = rf"(?<!\d){re.escape(number)}(?!\d)"
         if re.search(pattern, normalized) is None:
@@ -508,17 +670,20 @@ def _numeric_guard(sentence: str, chunk_text: str) -> bool:
 
 
 def _containment_support(sentence: str, chunk_text: str) -> bool:
-    """Sentence-level paraphrase support against a *single* cited chunk.
+    """Sentence-level paraphrase support against one sentence of one chunk.
 
     Markers are removed before tokenisation so ``[1]`` digits cannot inflate
-    the token count. Short sentences are deliberately never supported by
-    containment alone: two or three common words overlap by chance.
+    the token count. The chunk sentence with the highest token overlap supplies
+    both the containment ratio and the numeric guard (see
+    :func:`_best_matching_chunk_sentence`). Short sentences are never supported
+    by containment alone: two or three common words overlap by chance.
     """
-    tokens = _content_tokens(_MARKER_RE.sub(" ", sentence))
+    tokens = _containment_tokens(_MARKER_RE.sub(" ", sentence))
     if len(tokens) < MIN_CONTAINMENT_TOKENS:
         return False
     token_set = set(tokens)
-    chunk_tokens = set(_content_tokens(chunk_text))
+    target = _best_matching_chunk_sentence(sentence, chunk_text)
+    chunk_tokens = set(_containment_tokens(target))
     containment = len(token_set & chunk_tokens) / len(token_set)
     if containment < CONTAINMENT_THRESHOLD:
         return False
@@ -538,8 +703,9 @@ def claim_support_detailed(
         the parsed citation's quote verifies against its own chunk, unchanged;
     ``containment``
         no quote match, but the sentence has >= 6 content tokens, at least
-        75% of them occur in the *same* cited chunk and every number/date in
-        the sentence also occurs there;
+        85% of them occur in the single best-matching sentence of the *same*
+        cited chunk, and every (number-word-normalised) number/date in the
+        sentence also occurs in that same chunk sentence;
     ``none``
         no valid marker, unresolvable marker, or insufficient overlap.
 
@@ -563,7 +729,12 @@ def claim_support_detailed(
             chunk_text = passage_by_chunk.get(citation.chunk_id)
             if chunk_text is None:
                 continue
-            quote_match = verify_quote(citation.quote, chunk_text)
+            # Verify the quote attached to *this* marker of this sentence. A
+            # repeated [n] yields only one parsed Citation, so reusing
+            # `citation.quote` would silently grade the second sentence on the
+            # first sentence's evidence (the q045 mislabel).
+            quote = extract_quote(sentence, marker.span[1])
+            quote_match = verify_quote(quote, chunk_text)
             if quote_match.matched:
                 method = "exact" if quote_match.method == "exact" else "fuzzy"
                 break
@@ -641,6 +812,7 @@ def validate_answer(
         unresolvable_citation=bool(parsed.problems),
         unsupported_claim_ratio=u_ratio,
         injection_detected=injection_detected,
+        draft_answer=answer,
         min_quote_ratio=min_quote_ratio,
         max_unsupported_ratio=max_unsupported,
     )

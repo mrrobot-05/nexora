@@ -17,8 +17,7 @@ REFUND_CHUNK = (
 )
 SUPPORT_CHUNK = "Support answers are provided within 24 hours on weekdays by the help desk."
 PARAPHRASE = (
-    "Refunds are processed for customers within thirty-ish business days of "
-    "purchase additionally [1]."
+    "Refunds are processed for customers within thirty business days of purchase additionally [1]."
 )
 CHANGED_NUMBER = (
     "Refunds are processed for customers within 90 business days of purchase additionally [1]."
@@ -86,10 +85,12 @@ def test_marker_pointing_at_unrelated_chunk_is_unsupported() -> None:
 
 def test_multi_marker_supported_when_one_chunk_supports() -> None:
     sentence = (
-        "Refunds are processed for customers within thirty-ish business days of "
+        "Refunds are processed for customers within thirty business days of "
         "purchase additionally [1,2]."
     )
-    quote = "Refunds are processed for customers within thirty-ish business days of purchase additionally"
+    quote = (
+        "Refunds are processed for customers within thirty business days of purchase additionally"
+    )
     citations = [
         Citation(index=1, chunk_id="chunk-2", doc_id="doc-2", filename="support.md", quote=quote),
         Citation(index=2, chunk_id="chunk-1", doc_id="doc-1", filename="refunds.md", quote=quote),

@@ -102,6 +102,12 @@ def should_abstain(state_like: Any) -> tuple[bool, list[str]]:
     draft = _value(state_like, "draft_answer", None)
     if error and not draft:
         reasons.append("an error occurred and no draft answer was produced")
+    # Deferred import: citations -> policy -> refusal must stay acyclic at
+    # module import time; refusal is deliberately independent of both.
+    from nexora.validation.refusal import is_refusal
+
+    if is_refusal(draft if isinstance(draft, str) else None):
+        reasons.append("the model emitted a refusal instead of an answer")
 
     return bool(reasons), reasons
 

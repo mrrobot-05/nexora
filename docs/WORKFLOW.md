@@ -225,6 +225,7 @@ Any row forces the terminal `abstain` node:
 | No retrieved chunks / all below floor | `grade`, `validate_answer` | `no retrieved chunks` |
 | `quote_match_ratio < 0.5` | `validate_answer` | `quote match ratio 0.33 is below 0.50` |
 | Unresolvable `[n]` | `parse_citations` | `citation marker [9] has no matching passage` |
+| Refusal emitted as answer text | `validation/refusal.py` via `should_abstain` | `the model emitted a refusal instead of an answer` |
 | `unsupported_claim_ratio > 0.3` | `claim_support` | `unsupported claim ratio 0.50 exceeds 0.30` |
 | Unmitigated injection in the **query** | `scan()` / `_unmitigated_injection()` | `prompt injection detected in untrusted document text` |
 | All passages dropped by screening | `screen_passages` | `all retrieved passages were quarantined (prompt injection)` |

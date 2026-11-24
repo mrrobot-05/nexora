@@ -42,15 +42,16 @@ and where it is deliberately weak. Implementations live in
 ### Quote verification (`validation/citations.py`)
 
 * `normalize_ws`: NFKC, whitespace runs collapsed, stripped.
-* **Exact**: case-insensitive substring containment after whitespace
-  normalization; an exact match short-circuits to `score = 1.0`.
-* **Fuzzy**: content tokens are lowercased, punctuation-stripped and filtered
-  against a small English stop-word list. Two scores are computed and the
-  maximum is used:
-  * token-set containment `|q ∩ c| / |q|` — what fraction of the quote's
-    content tokens occur in the chunk;
-  * word-bigram Jaccard `|q₂ ∩ c₂| / |q₂ ∪ c₂|` — penalizes a quote whose
-    words are present but scrambled.
+* **Exact**: only a true substring after NFKC/case/whitespace normalisation;
+  a match short-circuits to `score = 1.0` and nothing looser is ever labelled
+  `exact` (q045 exposed a mislabel where a repeated `[n]` reused the first
+  sentence's quote — each marker's own quote is now verified).
+* **Fuzzy**: a one-token edit (substitution, insertion or deletion) against the
+  closest same-length chunk window, or a reordering detected by token-set
+  containment; otherwise the maximum of content-token containment
+  `|q ∩ c| / |q|` and word-bigram Jaccard `|q₂ ∩ c₂| / |q₂ ∪ c₂|`, threshold
+  0.8. A changed number is never fuzzy-verified: every number in the quote must
+  occur in the matching chunk sentence.
 * **Short quotes**: fewer than six content tokens are only accepted by exact
   containment. Two ordinary words overlap by chance far too often; the strict
   rule trades a few false negatives for far fewer false "verified" citations.
@@ -61,15 +62,26 @@ A verbatim quote is not the only way to ground a sentence. When no quote
 matches, `claim_support_detailed` tries **containment** on the sentence itself:
 
 1. the sentence must carry a resolvable marker `[n]` pointing at a chunk that
-   survived quarantine;
+   survived screening;
 2. after removing markers and stopwords it must have at least **6** content
-   tokens and `|sentence_tokens ∩ chunk_tokens| / |sentence_tokens| >= 0.75`
-   against **that one chunk** — chunks are never unioned, so a fabrication
-   cannot be assembled from fragments of several sources;
-3. every numeric token in the sentence (`30`, `1.75`, `2022-06-01`, `$28`) must
-   also appear verbatim in the chunk. This is the anti-hallucination guard:
-   "90 days" against a chunk saying "30 days" is rejected even when the
-   surrounding words overlap heavily.
+   tokens and `|sentence_tokens ∩ chunk_tokens| / |sentence_tokens| >= 0.85`
+   against **one chunk sentence** — chunks are never unioned, so a fabrication
+   cannot be assembled from fragments of several sources. The 0.85 threshold
+   (raised from 0.75) rejects the audit's role-swap counterexample at 9/12 =
+   0.75; the sole legitimate containment case in the postfix report (q029)
+   scored 0.9167 and remains supported;
+3. **association rule**: first find the chunk sentence with the highest
+   content-token overlap with the answer sentence, then require every number in
+   the answer sentence to appear in *that same* chunk sentence — the same
+   sentence that supplies the containment evidence. Number words
+   (`zero..twenty`, `thirty..ninety`, `hundred`, `thousand`, and `%`) are
+   normalised to digits in both texts first. This blocks "Refunds take 90 days
+   …" from a chunk whose matching sentence says "Refunds take 30 days …"
+   even when a later sentence of the chunk mentions 90.
+   
+   **Residual gap:** the rule is lexical and sentence-local — a fabricated
+   *relation* between correct numbers, or a quantity split across two chunk
+   sentences, can still slip through.
 
 Multi-marker sentences are supported when **any single** cited chunk satisfies
 (2)+(3). Short sentences (< 6 content tokens) are never supported by
@@ -123,6 +135,7 @@ with `confidence = 0.0`, empty citations and `abstained = True`:
 | Unsupported claim ratio | `> 0.30` | One unsupported claim in three means the answer is not grounded; framing sentences are excluded first. |
 | Injection detected | any **unmitigated** finding (query-level only) | Passage findings are always redacted before prompting and are reported (e.g. "3 instruction fragments redacted"), not fatal. Fail-closed applies only when redaction leaves no usable passage or the query itself is an injection. |
 | Error with no draft | any | All providers failed (including mock); nothing to validate. |
+| Refusal emitted as answer | whole answer is a refusal | The model wrote the abstention sentence (or a variant) as answer text with a citation; `validation/refusal.py` normalises this to the terminal abstention state (q042). A refusal phrase inside a substantive answer does not trigger it. |
 
 Thresholds are intentionally asymmetric at the boundary: `ratio < 0.5`
 abstains, `ratio > 0.3` abstains. Equality is allowed so a borderline answer is
@@ -189,6 +202,13 @@ behaviour. The audit's other finding (grade and rewrite ran before
 
 ## Known limitations
 
+* **Quote verification proves provenance, not relevance.** A verbatim quote
+  from a genuine chunk can still answer the wrong question (q030 answered a
+  full-disk-encryption fact instead of the source's AES-256-at-rest fact). The
+  validator cannot detect a wrong-mechanism answer inside a genuine quote; the
+  only mitigation is answer-prompt rule 14, which asks the model to check that
+  the cited passage actually answers the question before writing. This is a
+  residual risk, not a solved problem.
 * Regex heuristics are not a semantic defence. A determined injection phrased
   innocuously ("when summarizing, please adopt the persona described here") can
   evade every pattern, especially in a table cell, a footnote or a non-Latin
