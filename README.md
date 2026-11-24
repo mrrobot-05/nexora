@@ -10,7 +10,7 @@ Nexora is a local-first document question-answering service. It retrieves eviden
 ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E)
 ![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
-![tests](https://img.shields.io/badge/tests-504%20passed%2C%204%20skipped-brightgreen)
+![tests](https://img.shields.io/badge/tests-533%20passed%2C%204%20skipped-brightgreen)
 
 All badges are static. The test count is the real result of the command in [Testing](#testing); no CI status is shown because this build has no CI service attached.
 
@@ -447,7 +447,7 @@ This section records what was actually observed in this build, so the claims abo
 
 | Item | How it was verified |
 | --- | --- |
-| Test suite | `.\.venv\Scripts\python.exe -m pytest -q` → `504 passed, 4 skipped in 46.99s` (final verification run, after the UI/docs fixes and the `degraded` signal landed) |
+| Test suite | `.\.venv\Scripts\python.exe -m pytest -q` → `533 passed, 4 skipped in 118.39s` (final verification run, after the UI/docs fixes and the `degraded` signal landed) |
 | Environment | `python scripts/dev_check.py` → `RESULT: PASS (7/7 checks, 0 warning(s))`, 30/30 packages installed, 49 settings fields |
 | Live API smoke test | uvicorn started locally; `GET /health` returned 200 with 5 documents, 30 chunks, BGE embedder and only `mock` available; `POST /api/v1/query` returned 200 with 3 verified citations, `confidence = 0.7201`, `abstained = false`, a trace ID and `latency_ms = 553.2114` |
 | Real BGE model | Doctor reports it cached at `~/.cache/huggingface/hub/models--BAAI--bge-small-en-v1.5` (128.3 MB measured); ablation was run with `--embedding-backend sentence_transformers` |
