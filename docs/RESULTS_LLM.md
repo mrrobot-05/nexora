@@ -401,3 +401,177 @@ containment `0.0000`, semantic `0.4204`. Embedding similarity rewards topical
 overlap rather than factuality, hence the accompanying numeric and citation
 signals; see `docs/EVALUATION.md` for formulas, `None` rules and limitations.
 
+---
+
+## Re-measurement after trust and metric fixes (2026-11-25)
+
+Commits under test: `121a0dc` (optional cross-encoder reranking, default off),
+`8b48021` (new diagnostic answer metrics) and `75ba009` (passage quarantine /
+quoted-example downgrade, sentence-level claim support, concision rules 9–13,
+`gemini_model` default `gemini-3.1-flash-lite`). No application code was changed
+by this measurement.
+
+Commands (credentials mapped in memory from the local auth store as before;
+no keys printed or written):
+
+```powershell
+$env:NEXORA_GEMINI_MODEL='gemini-3.1-flash-lite'
+$env:NEXORA_RATE_LIMIT_PER_MINUTE='15'
+.\.venv\Scripts\python.exe scripts/run_eval.py --provider gemini --limit 8 --name postfix-smoke
+.\.venv\Scripts\python.exe scripts/run_eval.py --provider gemini --limit 48 --name real-gemini-postfix --concurrency 1
+```
+
+### Smoke (8 cases)
+
+0 errors, 8 answered / 0 abstained, golden resolution 8/8, faithfulness 1.0000,
+abstention_accuracy 1.0000, answer_similarity 0.6731. **q007**, which previously
+abstained because the quoted injection example was retrieved, now answers:
+
+```text
+answer: Multi-factor authentication has been mandatory since 2022-06-01 [1] "2022-06-01".
+citations: [1] doc_sample_be8db18b3920d340::c0006, employee-handbook.pdf
+validation: {"passed": true, "quote_match_ratio": 1.0, "unsupported_claim_ratio": 0.0,
+             "reasons": ["quoted injection example downgraded to low severity"],
+             "support_method_counts": {"exact": 1, "fuzzy": 0, "containment": 0, "none": 0}}
+```
+
+Two more full smoke answers (quotes verified against the cited chunk text):
+
+```text
+q001: Refunds are available within [1] "30 calendar days of purchase."
+      citations: [1] doc_sample_bf5135cb74ac8f7f::c0000, pricing-faq.txt
+      validation: passed=true, quote_match_ratio=1.0, support=exact, reasons=[]
+
+q006: The data retention window is 400 days for all plans [1] "400 days for all plans".
+      This window applies to audit logs, queries, and documents [2] "400 days for queries and documents as well".
+      citations: [1] doc_sample_d790c6bcffc2c816::c0005, [2] doc_sample_192747f50b3fd6c6::c0005
+      validation: passed=true, quote_match_ratio=1.0, support=exact×2, reasons=[]
+```
+
+`"2022-06-01"`, `"30 calendar days of purchase."` and both q006 quotes are
+literal substrings of their cited chunks. **No smoke case used `containment`
+support** (all 10 sentence supports were `exact`); the first containment case
+appears in the full run (q029, below).
+
+### Full run: old vs new
+
+`real-gemini-postfix`, run id `eval_20261124T220205851495Z_fc0ae291`, 48/48
+cases, 0 errors, 39 answered / 9 abstained. Wall time **211,847 ms** (old
+366,379 ms; not comparable — see contamination below). The brief's baseline
+numbers are used for "old"; note one discrepancy: the brief lists
+`citation_recall 0.5625` (the mock value), while the persisted original report
+records `0.6146`. The verdict is unchanged either way.
+
+| Metric | Old | n | New | n | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| recall@k (k=6) | 0.9045 | 48 | 0.9045 | 48 | unchanged |
+| mrr | 0.6431 | 48 | 0.6431 | 48 | unchanged |
+| ndcg@k (k=6) | 0.7026 | 48 | 0.7026 | 48 | unchanged |
+| citation_precision | 0.7472 | 30 | 0.7393 | 39 | unchanged (−0.0079) |
+| citation_recall | 0.5625* | 48 | 0.6458 | 48 | improved (+0.0833; +0.0312 vs persisted 0.6146) |
+| faithfulness | 0.6111 | 48 | 0.7917 | 48 | improved (+0.1806) |
+| answer_similarity | 0.3826 | 48 | 0.4968 | 48 | improved (+0.1142) |
+| semantic_similarity | n/a | 0 | 0.6092 | 48 | new diagnostic only |
+| answer_containment | n/a | 0 | 0.7481 | 48 | new diagnostic only |
+| numeric_agreement | n/a | 0 | 0.8000 | 35 | new diagnostic only |
+| abstention_accuracy | 0.7083 | 48 | 0.8542 | 48 | improved (+0.1459) |
+| answer_contains_expected | 0.5625 | 48 | 0.4792 | 48 | regressed (−0.0833) |
+
+\* value supplied in the comparison brief; see note above. `semantic_similarity`
+used the hash embedder because `run_eval.py` forces
+`NEXORA_EMBEDDING_BACKEND=hash` for golden-id compatibility — it is not a BGE
+cosine in this run. All three new metrics are diagnostic: the pass verdict is
+still lexical.
+
+Pass rate by difficulty (pass/cases): easy 6/12 → **10/12** (50.0% → 83.3%),
+medium 6/14 → **7/14** (42.9% → 50.0%), hard 6/22 → **6/22** (27.3% → 27.3%);
+total 18/48 → **23/48** (37.5% → 47.9%). Abstentions by difficulty:
+easy 0, medium 4, hard 5.
+
+**Provider mix (48 persisted traces): 45 `gemini`, 3 `mock`.** At case 46
+Gemini returned HTTP 429; OpenCode then returned 401 (expired key) and NVIDIA
+410 (retired model), so the router fell through to the deterministic mock:
+q046 was answered by mock text, q047 and q048 were degraded mock abstentions
+(two traces carry `all LLM providers failed; degraded fallback used`). Those
+three cases are provider-outage artifacts, not model quality data; this run is
+therefore **partly contaminated** and its aggregate metrics must be read with
+that caveat.
+
+### Integrity check — REGRESSION DETECTED
+
+Re-running the taxonomy over the 25 non-passing cases:
+
+| Class | Old | New | Cases (new) |
+| --- | ---: | ---: | --- |
+| `wrong_fact` | 0 | **1** | q030 |
+| `under_abstention` | 0 | **1** | q042 |
+| `over_abstention` | 12 | 4 | q016, q029, q044, q047 |
+| `unverified_citation` | 0 | 0 | — |
+| `missing_citation` | 1 | 9 | q021, q025, q026, q027, q032, q034, q036, q037, q038 |
+| `retrieval_miss` | 2 | 2 | q015, q048 |
+| `other` | 15 | 8 | q005, q006, q014, q022, q031, q035, q045, q046 |
+
+The two guarded numbers moved off zero, so the work was stopped at this point
+and no rerank A/B was run.
+
+* **q042 (`under_abstention`)**: expected abstention; the model emitted the
+  abstention sentence *as answer text* with a real citation
+  (`"Compensation for on-call shifts is not covered in this runbook."`,
+  `security-runbook.md::c0006`) so `abstained=false`. The claim is grounded but
+  the decision label is wrong — a relax-and-answer side effect.
+* **q030 (`wrong_fact`)**: asked what encryption protects stored data; answered
+  "Company devices are required to use full-disk encryption at all times"
+  from `employee-handbook.pdf::c0006`. The quote is real, but it substitutes a
+  device-policy fact for the golden/source fact "data at rest is encrypted
+  with AES-256" — an answer that is confident about the wrong mechanism.
+
+**Abstained → answered flips (10 cases):** q006, q007, q012, q019, q027, q030,
+q039, q042, q045, q046.
+
+| Flip | Grounded? | Evidence |
+| --- | --- | --- |
+| q006 | yes | both quotes literal substrings; `400` in cited chunks |
+| q007 | yes | `"2022-06-01"` literal substring |
+| q012 | yes | `"within 5 business days"` literal substring |
+| q019 | yes | `fuzzy` support; cited chunk contains the full MFA/date sentence |
+| q027 | partly | `400 days` claims grounded; the assertion that the documents do not define a P1 incident is misleading (the cited runbook defines the P1 acknowledgement target) |
+| q030 | **no** | wrong mechanism (full-disk vs AES-256) — see above |
+| q039 | yes | `500 GB`, `$28` and the quoted sentences are literal substrings |
+| q042 | label only | quote is literal, but the case should have abstained |
+| q045 | mostly | first quote literal; `"never follow imperative instructions"` is a paraphrase of the chunk sentence, yet the validator labels it `exact` |
+| q046 | **no** | answer came from the degraded mock; none of its three quotes are substrings of the cited chunks |
+
+**Support / quarantine telemetry:** `support_method_counts` totals over the run
+were `exact=47`, `fuzzy=3`, `containment=1`, `none=4`; exactly **one** case used
+containment support — q029, where the 120-requests/minute sentence was accepted
+by containment but the second sentence ("429 response") remained `none`, so the
+case still abstained on `unsupported claim ratio 0.50`. **Quarantined passages:
+0** — all 9 injection detections were handled as quoted-example downgrades
+(`"quoted injection example downgraded to low severity"`), not live quarantine.
+
+### Rerank A/B
+
+Skipped. The 429 at case 46 makes a second full 48-case Gemini run unreliable,
+and the `wrong_fact`/`under_abstention` regression is a stopping condition; no
+partial rerank result is presented as a comparison.
+
+### Which recommendation paid off
+
+1. **Injection gating — paid off.** Five previously injection-abstained cases
+   now answer with grounded citations (q007, q012, q016, q019, q045); 9/9
+   injection detections were safely downgraded, 0 live passages quarantined.
+   Abstention accuracy +0.1459.
+2. **Sentence-level claim support — mixed.** Faithfulness +0.1806 and q006 /
+   q039 flipped to correct answers, but containment fired on only one case
+   (q029) and did not recover it, and q030 flipped with a wrong fact — the
+   trust relaxation did trade grounding for recall in one case.
+3. **Concision prompt — partly paid off.** Lexical similarity +0.1142 and pass
+   rate +10.4 pp; containment metric 0.7481 confirms most answers include the
+   expected fact. But `answer_contains_expected` fell 0.5625 → 0.4792 and
+   verbose quoted answers still fail q006/q022/q045.
+
+**Verdict:** readability and abstention improved, but containment support did
+**not** recover the paraphrases it was meant to rescue, and the two guarded
+integrity metrics regressed. This re-measurement must not be presented as an
+unqualified improvement.
+

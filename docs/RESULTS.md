@@ -218,3 +218,19 @@ HTTP 429 at case 21 and mixed 8 degraded mock answers plus 24 degraded
 abstentions; that run is documented there as contaminated and is not a quality
 baseline. Only Gemini was exercised: OpenCode's key was expired, NVIDIA's
 models were retired, and no OpenRouter key was available.
+
+---
+
+## Re-measurement after trust/metric fixes (gemini/gemini-3.1-flash-lite)
+
+After `121a0dc`, `8b48021` and `75ba009`, the 48-case run
+(`real-gemini-postfix`) gave 39 answered / 9 abstained, answer_similarity
+0.4968 (was 0.3826), faithfulness 0.7917 (was 0.6111), abstention_accuracy
+0.8542 (was 0.7083), citation_precision 0.7393 (n=39), and pass rate 23/48
+(was 18/48); retrieval and citation_recall were essentially unchanged. Three
+new diagnostic metrics were added (semantic_similarity 0.6092,
+answer_containment 0.7481, numeric_agreement 0.8000, n=35) and are now shown
+in the CLI table. **Integrity regression:** `wrong_fact` 0→1 (q030) and
+`under_abstention` 0→1 (q042), so the rerank A/B was not run; provider mix was
+45 gemini / 3 mock after a 429 at case 46. Full taxonomy, per-flip citation
+audit and verdict are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
