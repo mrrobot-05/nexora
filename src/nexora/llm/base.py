@@ -56,6 +56,9 @@ class LLMResponse(BaseModel):
     latency_ms: float = 0.0
     raw: Any = None
     cached: bool = False
+    #: True when this answer came from a last-resort mock after a real provider
+    #: failed.  The graph must abstain rather than present such text as grounded.
+    degraded: bool = False
 
 
 class Message(BaseModel):

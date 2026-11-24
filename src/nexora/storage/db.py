@@ -4,14 +4,28 @@ Only the standard library :mod:`sqlite3` is used.  All writes go through
 parameterized statements (see :mod:`nexora.storage.repository`); this module owns
 DDL, foreign key / WAL setup, the optional FTS5 index and the ``Database``
 connection wrapper.
+
+Thread-safety trade-off
+-----------------------
+A single connection is shared by every caller (FastAPI runs sync endpoints in a
+threadpool).  One re-entrant lock serialises *every* use of that connection -
+reads, writes, DDL and commit/rollback - so two endpoints can never join, commit
+or roll back each other's work.  This is a deliberate choice of single-writer
+serialisation over connection-per-thread for simplicity: SQLite writes are
+serial by nature anyway, and WAL still allows external readers to query the
+database file concurrently.  Nested :meth:`Database.transaction` calls use
+per-thread depth plus SAVEPOINTs, so only the outermost transaction commits and
+an inner failure rolls back only the inner work.
 """
 
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from nexora.core.errors import NexoraError
 
@@ -151,67 +165,125 @@ def _create_fts(conn: sqlite3.Connection) -> bool:
 
 
 class Database:
-    """A small, explicit connection wrapper with transaction support."""
+    """A small, explicit connection wrapper with serialized transaction support.
+
+    All connection access goes through the re-entrant lock owned here (see the
+    module docstring).  Prefer :meth:`_execute`, :meth:`_executemany`,
+    :meth:`_query`, :meth:`_query_one` and :meth:`transaction` over touching the
+    raw connection, so reads cannot interleave with another thread's writes.
+    """
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self._conn: sqlite3.Connection | None = None
         self.fts_enabled = False
+        self._lock = threading.RLock()
+        self._local = threading.local()
         self._initialize()
 
     @property
     def connection(self) -> sqlite3.Connection:
         """Return the live connection (opening it lazily if needed)."""
 
-        if self._conn is None:
-            self._conn = connect(self.path)
-        return self._conn
+        with self._lock:
+            if self._conn is None:
+                self._conn = connect(self.path)
+            return self._conn
 
-    # Readable alias used by repository code.
+    # Readable alias used by repository code and tests.
     conn = connection
 
+    @property
+    def _tx_depth(self) -> int:
+        """Nesting depth of transactions opened by the current thread."""
+
+        return int(getattr(self._local, "depth", 0))
+
+    # -- guarded connection helpers ---------------------------------------
+
+    def _execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
+        """Execute one statement under the lock and return its cursor."""
+
+        with self._lock:
+            return self.connection.execute(sql, params)
+
+    def _executemany(self, sql: str, seq_of_params: Any) -> sqlite3.Cursor:
+        """Execute a batched statement under the lock and return its cursor."""
+
+        with self._lock:
+            return self.connection.executemany(sql, seq_of_params)
+
+    def _query(self, sql: str, params: Any = ()) -> list[sqlite3.Row]:
+        """Run a read under the lock and materialize all matching rows."""
+
+        with self._lock:
+            return self.connection.execute(sql, params).fetchall()
+
+    def _query_one(self, sql: str, params: Any = ()) -> sqlite3.Row | None:
+        """Run a read under the lock and materialize a single row."""
+
+        with self._lock:
+            return self.connection.execute(sql, params).fetchone()
+
     def _initialize(self) -> None:
-        conn = self.connection
-        try:
-            for statement in MIGRATIONS:
-                conn.execute(statement)
-            self.fts_enabled = _create_fts(conn)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        except sqlite3.Error as exc:
-            raise NexoraError(
-                "failed to initialize the SQLite database",
-                code="storage_error",
-                details={"error": str(exc)},
-            ) from exc
+        with self._lock:
+            conn = self.connection
+            try:
+                for statement in MIGRATIONS:
+                    conn.execute(statement)
+                self.fts_enabled = _create_fts(conn)
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            except sqlite3.Error as exc:
+                raise NexoraError(
+                    "failed to initialize the SQLite database",
+                    code="storage_error",
+                    details={"error": str(exc)},
+                ) from exc
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Yield the connection inside a transaction; rollback on any error.
 
-        Nested calls simply yield the connection: the outermost transaction owns
-        commit/rollback.  This keeps repository methods independently callable
-        and composable.
+        The lock is held for the whole body, so no other thread can observe or
+        join an in-flight transaction.  Nesting is tracked per thread: the
+        outermost call opens ``BEGIN IMMEDIATE`` and owns commit/rollback;
+        nested calls use a SAVEPOINT so their failure rolls back only their own
+        writes and leaves the surrounding transaction intact.
         """
 
-        conn = self.connection
-        if conn.in_transaction:
-            yield conn
-            return
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            yield conn
-        except BaseException:
-            conn.rollback()
-            raise
-        else:
-            conn.commit()
+        with self._lock:
+            conn = self.connection
+            depth = self._tx_depth
+            if depth == 0:
+                conn.execute("BEGIN IMMEDIATE")
+            else:
+                savepoint = f"nexora_sp_{depth}"
+                conn.execute(f"SAVEPOINT {savepoint}")
+            self._local.depth = depth + 1
+            try:
+                yield conn
+            except BaseException:
+                if depth == 0:
+                    conn.rollback()
+                else:
+                    conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                raise
+            else:
+                if depth == 0:
+                    conn.commit()
+                else:
+                    conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            finally:
+                self._local.depth = depth
 
     def close(self) -> None:
         """Close the connection; subsequent calls transparently reopen it."""
 
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
     def __enter__(self) -> Database:
         return self

@@ -118,6 +118,9 @@ class QueryResponse(_NexoraModel):
     validation: ValidationResult
     trace_id: str
     latency_ms: float = 0.0
+    #: True when every real provider failed and the answer is a degraded
+    #: fallback.  Such responses are abstentions with confidence 0.0.
+    degraded: bool = False
 
 
 class PageContent(_NexoraModel):
@@ -171,6 +174,10 @@ class GraphState(TypedDict, total=False):
       should_repair    bool — conditional-edge flag from validation node.
       abstain          bool — terminal flag set by validation/abstain node.
       error            str | None — last recoverable error message.
+      degraded         bool — True when a real provider failed and the graph
+                       fell back to a degraded mock answer; forces abstention.
+      degraded_reason  str | None — human-readable reason for the degradation,
+                       carried into ``validation.reasons`` by the abstain node.
       metrics          dict[str, Any] — per-node latency/timing telemetry.
     """
 
@@ -195,6 +202,8 @@ class GraphState(TypedDict, total=False):
     should_repair: bool
     abstain: bool
     error: str | None
+    degraded: bool
+    degraded_reason: str | None
     metrics: dict[str, Any]
 
 

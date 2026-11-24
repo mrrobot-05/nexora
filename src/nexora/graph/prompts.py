@@ -171,12 +171,21 @@ def build_answer_prompt(query: str, context: str) -> list[Message]:
 
 
 def _compact_listing(passages: list[RetrievedChunk]) -> str:
+    """Render passages inside ``<<CONTEXT>>`` with delimiters defanged.
+
+    This listing is interpolated into the grade prompt's context block, so raw
+    document text must never be able to close that marker (or inject a fake
+    ``<untrusted_document>`` wrapper).  ``sanitize_document_text`` keeps the
+    evidence readable while breaking structural tokens, exactly as the answer
+    path does.
+    """
+
     lines: list[str] = []
     for index, passage in enumerate(passages, start=1):
-        text = " ".join(passage.text.split())
+        text = " ".join(sanitize_document_text(passage.text)[0].split())[:400]
         lines.append(
-            f"[{index}] chunk_id={passage.chunk_id} file={passage.filename} "
-            f"section={passage.section or '-'}: {text[:400]}"
+            f"[{index}] chunk_id={passage.chunk_id} file={_clean_field(passage.filename)} "
+            f"section={_clean_field(passage.section) if passage.section else '-'}: {text}"
         )
     return "\n".join(lines)
 
@@ -215,7 +224,9 @@ def build_rewrite_prompt(query: str, weak_passages: list[RetrievedChunk]) -> lis
         {"rewritten_queries": ["alternative one", "alternative two"]}
     """
     hints = "\n".join(
-        f"- {passage.filename} / {passage.section or '-'}: " + " ".join(passage.text.split())[:240]
+        f"- {_clean_field(passage.filename)} / "
+        f"{_clean_field(passage.section) if passage.section else '-'}: "
+        + " ".join(sanitize_document_text(passage.text)[0].split())[:240]
         for passage in weak_passages[:3]
     )
     user = (

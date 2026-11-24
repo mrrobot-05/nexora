@@ -248,6 +248,7 @@ class NexoraGraph:
             validation=payload.validation,
             trace_id=trace_id,
             latency_ms=latency_ms,
+            degraded=bool(final_state.get("degraded", False)),
         )
 
         metrics = dict(final_state.get("metrics") or {})

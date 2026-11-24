@@ -42,6 +42,7 @@ def test_query_shape_and_citations(api):
         "validation",
         "trace_id",
         "latency_ms",
+        "degraded",  # additive field: false except on a provider-outage fallback
     }
     assert body["answer"]
     assert body["abstained"] is False

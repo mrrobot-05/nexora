@@ -54,6 +54,7 @@ async def query(request: Request, body: QueryRequest) -> QueryResponse:
             validation=ValidationResult(passed=False, reasons=[str(exc)]),
             trace_id=new_trace_id(),
             latency_ms=0.0,
+            degraded=True,
         )
     response.latency_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 4)
     return response

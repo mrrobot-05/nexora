@@ -259,7 +259,9 @@ def safe_path_join(base: Path, *parts: str | Path) -> Path:
 
     Symlinks are resolved before the containment check, so a link pointing
     outside the base directory is rejected as well. Windows drive-letter and
-    UNC forms are rejected even when running on POSIX.
+    UNC forms are rejected even when running on POSIX, as are Windows reserved
+    device names (``CON``, ``NUL``, ``COM1`` ...), matched case-insensitively on
+    each component's basename without its extension.
     """
     root = Path(base).resolve()
     for part in parts:
@@ -275,6 +277,14 @@ def safe_path_join(base: Path, *parts: str | Path) -> Path:
         ):
             raise SecurityError(
                 "absolute paths and parent traversal are not permitted",
+                details={"part": text},
+            )
+        # Windows treats these names as devices even with an extension, so a
+        # file named ``nul.txt`` can never be safely created on such a host.
+        stem = path_part.name.split(".", 1)[0].upper()
+        if stem in _RESERVED_NAMES:
+            raise SecurityError(
+                "Windows reserved device names are not permitted",
                 details={"part": text},
             )
     candidate = root.joinpath(*parts).resolve()

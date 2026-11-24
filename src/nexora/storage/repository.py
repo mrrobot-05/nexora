@@ -175,9 +175,7 @@ class Repository:
         """Return a document by id or raise ``NotFoundError``."""
 
         try:
-            row = self.db.connection.execute(
-                "SELECT * FROM documents WHERE doc_id = ?", (doc_id,)
-            ).fetchone()
+            row = self.db._query_one("SELECT * FROM documents WHERE doc_id = ?", (doc_id,))
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
@@ -188,9 +186,7 @@ class Repository:
         """Return an already-ingested document with this digest, if any."""
 
         try:
-            row = self.db.connection.execute(
-                "SELECT * FROM documents WHERE sha256 = ?", (sha256,)
-            ).fetchone()
+            row = self.db._query_one("SELECT * FROM documents WHERE sha256 = ?", (sha256,))
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         return None if row is None else _row_to_meta(row)
@@ -211,7 +207,7 @@ class Repository:
         sql += " ORDER BY created_at DESC, doc_id ASC LIMIT ? OFFSET ?"
         params.extend((limit, offset))
         try:
-            rows = self.db.connection.execute(sql, params).fetchall()
+            rows = self.db._query(sql, params)
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         return [_row_to_meta(row) for row in rows]
@@ -265,22 +261,21 @@ class Repository:
         """Return status counts plus total chunk and byte counts."""
 
         try:
-            conn = self.db.connection
-            rows = conn.execute(
-                "SELECT status, COUNT(*) AS n FROM documents GROUP BY status"
-            ).fetchall()
-            totals = conn.execute(
+            rows = self.db._query("SELECT status, COUNT(*) AS n FROM documents GROUP BY status")
+            totals = self.db._query_one(
                 """
                 SELECT COALESCE(SUM(chunk_count), 0) AS chunks,
                        COALESCE(SUM(size_bytes), 0) AS bytes
                 FROM documents
                 """
-            ).fetchone()
+            )
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         by_status = {name: 0 for name in _DOCUMENT_STATUSES}
         for row in rows:
             by_status[str(row["status"])] = int(row["n"])
+        # Aggregate queries without GROUP BY always return exactly one row.
+        assert totals is not None
         return {
             "documents": sum(by_status.values()),
             "total_documents": sum(by_status.values()),
@@ -309,8 +304,8 @@ class Repository:
             for chunk in chunks
         ]
         try:
-            with self.db.transaction() as conn:
-                conn.executemany(
+            with self.db.transaction():
+                self.db._executemany(
                     """
                     INSERT INTO chunks (
                         chunk_id, doc_id, chunk_index, page, section, text,
@@ -326,10 +321,9 @@ class Repository:
         """Return all chunks of a document in ``chunk_index`` order."""
 
         try:
-            rows = self.db.connection.execute(
-                "SELECT * FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC",
-                (doc_id,),
-            ).fetchall()
+            rows = self.db._query(
+                "SELECT * FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC", (doc_id,)
+            )
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         return [_row_to_chunk(row) for row in rows]
@@ -338,9 +332,7 @@ class Repository:
         """Return one chunk or raise ``NotFoundError``."""
 
         try:
-            row = self.db.connection.execute(
-                "SELECT * FROM chunks WHERE chunk_id = ?", (chunk_id,)
-            ).fetchone()
+            row = self.db._query_one("SELECT * FROM chunks WHERE chunk_id = ?", (chunk_id,))
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
@@ -359,10 +351,9 @@ class Repository:
             return []
         placeholders = ", ".join("?" for _ in unique_ids)
         try:
-            rows = self.db.connection.execute(
-                f"SELECT * FROM chunks WHERE chunk_id IN ({placeholders})",
-                unique_ids,
-            ).fetchall()
+            rows = self.db._query(
+                f"SELECT * FROM chunks WHERE chunk_id IN ({placeholders})", unique_ids
+            )
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         by_id = {row["chunk_id"]: _row_to_chunk(row) for row in rows}
@@ -372,9 +363,10 @@ class Repository:
         """Return the total number of stored chunks."""
 
         try:
-            row = self.db.connection.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()
+            row = self.db._query_one("SELECT COUNT(*) AS n FROM chunks")
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
+        assert row is not None  # COUNT(*) always returns one row
         return int(row["n"])
 
     # --- query traces -----------------------------------------------------
@@ -435,13 +427,13 @@ class Repository:
         """List stored traces, newest first."""
 
         try:
-            rows = self.db.connection.execute(
+            rows = self.db._query(
                 """
                 SELECT * FROM query_traces
                 ORDER BY created_at DESC, trace_id ASC LIMIT ? OFFSET ?
                 """,
                 (limit, offset),
-            ).fetchall()
+            )
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         return [_row_to_trace(row) for row in rows]
@@ -450,9 +442,7 @@ class Repository:
         """Return one trace or raise ``NotFoundError``."""
 
         try:
-            row = self.db.connection.execute(
-                "SELECT * FROM query_traces WHERE trace_id = ?", (trace_id,)
-            ).fetchone()
+            row = self.db._query_one("SELECT * FROM query_traces WHERE trace_id = ?", (trace_id,))
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
@@ -463,12 +453,12 @@ class Repository:
         """Aggregate latency percentiles, abstention, confidence and providers."""
 
         try:
-            rows = self.db.connection.execute(
+            rows = self.db._query(
                 """
                 SELECT latency_ms, abstained, confidence, provider
                 FROM query_traces
                 """
-            ).fetchall()
+            )
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         count = len(rows)
@@ -546,9 +536,7 @@ class Repository:
         """List all evaluation runs, newest first."""
 
         try:
-            rows = self.db.connection.execute(
-                "SELECT * FROM eval_runs ORDER BY created_at DESC, run_id ASC"
-            ).fetchall()
+            rows = self.db._query("SELECT * FROM eval_runs ORDER BY created_at DESC, run_id ASC")
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         return [_row_to_eval(row) for row in rows]
@@ -557,9 +545,7 @@ class Repository:
         """Return one eval run or raise ``NotFoundError``."""
 
         try:
-            row = self.db.connection.execute(
-                "SELECT * FROM eval_runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
+            row = self.db._query_one("SELECT * FROM eval_runs WHERE run_id = ?", (run_id,))
         except sqlite3.Error as exc:
             raise _storage_error("read", exc) from exc
         if row is None:
@@ -571,9 +557,10 @@ class Repository:
         """Return a compact health snapshot (never raises on DB errors)."""
 
         try:
-            conn = self.db.connection
-            documents = int(conn.execute("SELECT COUNT(*) AS n FROM documents").fetchone()["n"])
-            chunks = int(conn.execute("SELECT COUNT(*) AS n FROM chunks").fetchone()["n"])
+            doc_row = self.db._query_one("SELECT COUNT(*) AS n FROM documents")
+            chunk_row = self.db._query_one("SELECT COUNT(*) AS n FROM chunks")
+            documents = int(doc_row["n"]) if doc_row is not None else 0
+            chunks = int(chunk_row["n"]) if chunk_row is not None else 0
             return {
                 "ok": True,
                 "documents": documents,

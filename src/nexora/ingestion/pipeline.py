@@ -22,6 +22,7 @@ from nexora.core.errors import (
     UnsupportedFileError,
 )
 from nexora.core.ids import new_doc_id, sha256_file
+from nexora.core.security import safe_path_join
 from nexora.models import Chunk, DocumentMeta
 from nexora.storage.repository import Repository
 
@@ -68,16 +69,21 @@ class IngestionService:
         self.settings = settings
 
     def _safe_join(self, base: Path, name: str) -> Path:
-        """Resolve ``base / name`` and reject absolute paths or ``..`` traversal."""
+        """Resolve ``base / name`` using the single shared path policy.
 
-        root = Path(base).resolve()
-        candidate = (root / name).resolve()
-        if ".." in Path(name).parts or not candidate.is_relative_to(root):
+        Delegates to :func:`nexora.core.security.safe_path_join` so traversal,
+        absolute/UNC paths, symlink escapes and Windows reserved device names
+        are all rejected in one place.  Valid uploads still land under ``base``
+        (the configured uploads directory).
+        """
+
+        try:
+            return safe_path_join(base, name)
+        except SecurityError as exc:
             raise SecurityError(
                 "path outside the uploads directory is not permitted",
-                details={"filename": name},
-            )
-        return candidate
+                details={"filename": name, **exc.details},
+            ) from exc
 
     def _validate_file(self, path: Path) -> tuple[int, str, str]:
         file_path = Path(path)

@@ -9,7 +9,11 @@ Public entry points for the rest of the application::
 
 The router never lets an LLM outage become an application error: after every
 provider in the chain fails, a deterministic :class:`MockProvider` response is
-returned with ``raw["degraded"] = True`` and a WARNING is logged.
+returned with ``LLMResponse.degraded = True`` (mirrored in ``raw["degraded"]``)
+and a WARNING is logged.  The graph treats such an answer as a signal to abstain.
+A deliberate mock-only configuration (offline/demo/test) is *not* degraded: the
+flag is derived from the providers actually attempted in this call, not from the
+settings.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from typing import Any
 from nexora.config import Settings, get_settings
 from nexora.core.errors import ProviderUnavailableError
 from nexora.core.logging import get_logger
+from nexora.core.security import TokenBucket
 from nexora.llm.base import (
     ChatProvider,
     LLMResponse,
@@ -253,6 +258,21 @@ class LLMRouter:
         )
         self._concurrency = max(1, int(concurrency))
         self._semaphores: dict[str, asyncio.Semaphore] = {}
+        # Outbound per-provider token buckets, independent of the inbound API
+        # limiter.  Capacity/refill come from the same Settings and the buckets
+        # share the router's injected clock so tests stay deterministic.
+        capacity = max(1.0, float(self.settings.rate_limit_burst))
+        refill_per_sec = max(0.0, float(self.settings.rate_limit_per_minute) / 60.0)
+        self.rate_limit_config = {
+            "capacity": capacity,
+            "burst": float(self.settings.rate_limit_burst),
+            "per_minute": float(self.settings.rate_limit_per_minute),
+            "refill_per_sec": refill_per_sec,
+        }
+        self._buckets: dict[str, TokenBucket] = {
+            name: TokenBucket(capacity, refill_per_sec, clock=self._clock)
+            for name in PROVIDER_CLASSES
+        }
         self._cooldowns: dict[str, float] = {}
         self._unhealthy: set[str] = set()
         self._failures: dict[str, int] = {}
@@ -325,6 +345,58 @@ class LLMRouter:
         # Capped so that tests using the real sleeper remain fast.
         return min(0.25 * (2**attempt), 1.0) + random.uniform(0.0, 0.1)
 
+    def _bucket(self, name: str) -> TokenBucket:
+        """Return (lazily creating for custom providers) the bucket for *name*."""
+
+        bucket = self._buckets.get(name)
+        if bucket is None:
+            bucket = TokenBucket(
+                self.rate_limit_config["capacity"],
+                self.rate_limit_config["refill_per_sec"],
+                clock=self._clock,
+            )
+            self._buckets[name] = bucket
+        return bucket
+
+    async def _acquire_slot(
+        self,
+        name: str,
+        *,
+        sleeper: Callable[[float], Awaitable[None]],
+        deadline_s: float | None,
+        started: float,
+    ) -> bool:
+        """Consume one outbound token for *name*, or report a local throttle.
+
+        The deterministic ``mock`` never consumes a token.  When the bucket is
+        empty we wait once for ``retry_after`` seconds, but only when the wait
+        is short (<= 2s) and fits inside the deadline; otherwise a brief
+        cooldown is recorded and the caller falls through to the next provider.
+        """
+
+        if name == "mock":
+            return True
+        bucket = self._bucket(name)
+        if bucket.try_acquire():
+            return True
+        retry_after = bucket.retry_after_s
+        within_deadline = deadline_s is None or (self._clock() - started + retry_after < deadline_s)
+        if retry_after <= 2.0 and within_deadline:
+            self._stats["retries"] += 1
+            await sleeper(retry_after)
+            if bucket.try_acquire():
+                return True
+        # Local throttle: keep this provider out of the chain briefly and let
+        # the remaining providers answer.  Cap the cooldown so recovery is fast.
+        self._cooldowns[name] = self._clock() + min(max(retry_after, 0.05), 5.0)
+        logger.warning(
+            "LLM provider %s locally rate limited; falling through (retry_after=%.3fs)",
+            name,
+            retry_after,
+            extra={"provider": name},
+        )
+        return False
+
     # -- public API --------------------------------------------------------
 
     def clear_cache(self) -> None:
@@ -371,7 +443,18 @@ class LLMRouter:
         self._stats["cache_misses"] += 1
 
         attempted_any = False
-        failures_before = self._stats["failures"]
+        # Degradation is a property of *this* call's chain: only a real (non-mock)
+        # provider that was actually attempted and failed makes the mock answer
+        # a degraded last resort.  A global failure counter would mislabel later
+        # mock-only calls after an earlier outage.
+        real_provider_failed = False
+
+        def _failed(name: str, exc: ProviderError) -> None:
+            nonlocal real_provider_failed
+            self._record_failure(name, exc)
+            if name != "mock":
+                real_provider_failed = True
+
         for name in names:
             if deadline_s is not None and self._clock() - started >= deadline_s:
                 break
@@ -392,6 +475,13 @@ class LLMRouter:
             for attempt in range(max_attempts):
                 if deadline_s is not None and self._clock() - started >= deadline_s:
                     break
+                if not await self._acquire_slot(
+                    name, sleeper=sleeper, deadline_s=deadline_s, started=started
+                ):
+                    # A real provider was locally throttled: treat it like any
+                    # other outage so the fallback answer is marked degraded.
+                    real_provider_failed = True
+                    break
                 try:
                     async with self._semaphore(name):
                         response = await provider.complete(
@@ -401,20 +491,20 @@ class LLMRouter:
                             response_format=response_format,
                         )
                 except ProviderRateLimitError as exc:
-                    self._record_failure(name, exc)
+                    _failed(name, exc)
                     self._cooldowns[name] = self._clock() + (
                         exc.retry_after_s if exc.retry_after_s is not None else 60.0
                     )
                     break  # immediately try the next provider
                 except ProviderAuthError as exc:
-                    self._record_failure(name, exc)
+                    _failed(name, exc)
                     self._unhealthy.add(name)  # process-wide, never retried
                     break
                 except ProviderResponseError as exc:
-                    self._record_failure(name, exc)
+                    _failed(name, exc)
                     break  # malformed output: retrying unchanged input cannot help
                 except (ProviderServerError, ProviderTimeoutError) as exc:
-                    self._record_failure(name, exc)
+                    _failed(name, exc)
                     if attempt + 1 < max_attempts and (
                         deadline_s is None or self._clock() - started < deadline_s
                     ):
@@ -427,15 +517,16 @@ class LLMRouter:
                         f"{name} raised an unexpected {type(exc).__name__}: {exc}",
                         provider=name,
                     )
-                    self._record_failure(name, wrapped)
+                    _failed(name, wrapped)
                     break
                 else:
                     response.provider = provider.name
                     if not response.model:
                         response.model = str(getattr(provider, "model", provider.name))
-                    if provider.name == "mock" and self._stats["failures"] > failures_before:
-                        # The mock is in the default chain. When real providers
-                        # failed, its answer is a degraded last resort.
+                    if provider.name == "mock" and real_provider_failed:
+                        # A real provider was attempted and failed in this call:
+                        # the mock answer is a degraded last resort, not evidence.
+                        response.degraded = True
                         response.raw = {
                             "degraded": True,
                             "reason": "all real providers failed",
@@ -451,9 +542,10 @@ class LLMRouter:
                             if self.last_error
                             else "none",
                         )
-                    degraded = (
+                    degraded = response.degraded or (
                         isinstance(response.raw, dict) and response.raw.get("degraded") is True
                     )
+                    response.degraded = bool(degraded)
                     self._successes[name] = self._successes.get(name, 0) + 1
                     self._stats["successes"] += 1
                     if not degraded:
@@ -463,7 +555,9 @@ class LLMRouter:
                         self._stats["fallbacks"] += 1
                     return response
 
-        # Last resort: deterministic mock, flagged as degraded.
+        # Last resort: deterministic mock.  Flag it as degraded only when a real
+        # provider was actually attempted and failed in this call; a mock-only
+        # chain that was skipped by the deadline is a normal offline answer.
         mock = self.registry.build("mock")
         response = await mock.complete(
             messages,
@@ -471,16 +565,18 @@ class LLMRouter:
             max_tokens=max_tokens,
             response_format=response_format,
         )
-        response.raw = {
-            "degraded": True,
-            "reason": "all providers failed",
-            "last_error": str(self.last_error) if self.last_error is not None else None,
-        }
-        self._stats["degraded"] += 1
-        logger.warning(
-            "All LLM providers failed; returning degraded mock response. last_error=%s",
-            truncate_for_log(str(self.last_error), 200) if self.last_error else "none",
-        )
+        if real_provider_failed:
+            response.degraded = True
+            response.raw = {
+                "degraded": True,
+                "reason": "all providers failed",
+                "last_error": str(self.last_error) if self.last_error is not None else None,
+            }
+            self._stats["degraded"] += 1
+            logger.warning(
+                "All LLM providers failed; returning degraded mock response. last_error=%s",
+                truncate_for_log(str(self.last_error), 200) if self.last_error else "none",
+            )
         return response
 
     async def complete_json(
@@ -567,6 +663,7 @@ class LLMRouter:
                 "cooldown_remaining_s": round(remaining, 3),
                 "failures": self._failures.get(name, 0),
                 "successes": self._successes.get(name, 0),
+                "tokens_available": round(self._bucket(name).available, 3),
             }
         return result
 

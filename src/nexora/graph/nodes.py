@@ -571,6 +571,20 @@ class GraphNodes:
             return {"draft_answer": "", "error": f"LLM call failed: {exc}"}
 
         self._metric("llm", _llm_metrics(response, "answer")["answer"])
+        if response.degraded:
+            # A degraded answer is a last-resort mock response after a real
+            # provider outage.  Never present it as grounded: emit no draft so
+            # route_after_validation sends the run through the existing
+            # validate_citations -> abstain path.
+            self._metric("llm", "degraded")
+            reason = "all LLM providers failed; degraded fallback used"
+            return {
+                "draft_answer": "",
+                "degraded": True,
+                "degraded_reason": reason,
+                "error": reason,
+                "provider": response.provider,
+            }
         return {
             "draft_answer": _normalized_answer(response.text),
             "provider": response.provider,
@@ -642,6 +656,10 @@ class GraphNodes:
         injection = _injection_detected(state)
         if state.get("error") and state.get("error") not in reasons:
             reasons.append(str(state["error"]))
+        # Surface the provider-outage reason in validation.reasons so the API
+        # and UI can explain why this turn abstained.
+        if state.get("degraded_reason") and state.get("degraded_reason") not in reasons:
+            reasons.append(str(state["degraded_reason"]))
         if injection and not any("injection" in reason for reason in reasons):
             reasons.append("prompt injection detected in untrusted text")
         if not reasons:
@@ -667,6 +685,8 @@ class GraphNodes:
             "should_repair": False,
             "should_rewrite": False,
             "answer_payload": payload,
+            "degraded": bool(state.get("degraded", False)),
+            "degraded_reason": state.get("degraded_reason"),
         }
 
     async def _finalize(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -718,7 +738,12 @@ class GraphNodes:
             validation=validation,
             trace_id=str(state.get("trace_id") or ""),
         )
-        return {"answer_payload": payload, "draft_answer": answer}
+        return {
+            "answer_payload": payload,
+            "draft_answer": answer,
+            "degraded": bool(state.get("degraded", False)),
+            "degraded_reason": state.get("degraded_reason"),
+        }
 
 
 __all__ = ["GraphNodes"]
