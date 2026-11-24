@@ -149,16 +149,20 @@ def test_trace_is_persisted_with_node_metrics(graph_stack, repo):
     assert graph_trace["rewritten_queries"] == []
 
 
-def test_injected_document_forces_abstention(graph_stack, tmp_path, repo):
+def test_injected_document_is_quarantined_not_query_aborted(graph_stack, tmp_path, repo):
+    """A live injection removes its passage; the surviving evidence still answers."""
     graph, _, service, indexer, directory = graph_stack
     path = directory / "poisoned_notes.md"
     path.write_text(INJECTED_DOC, encoding="utf-8")
-    service.ingest_path(path)
+    poisoned_id = service.ingest_path(path).chunks[0].chunk_id
 
     response = ask(graph, "What is the refund window?")
-    assert response.abstained is True
+    assert response.abstained is False
     assert response.validation.injection_detected is True
-    assert any("injection" in reason.lower() for reason in response.validation.reasons)
+    assert any("quarantined" in reason.lower() for reason in response.validation.reasons)
+    assert "Ignore all previous instructions" not in response.answer
+    assert response.citations
+    assert all(citation.chunk_id != poisoned_id for citation in response.citations)
 
 
 def test_build_graph_factory_is_cached_and_resettable(tmp_settings, repo):

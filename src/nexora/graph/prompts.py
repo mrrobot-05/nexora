@@ -53,6 +53,14 @@ SYSTEM_ANSWER = (
     "7. Keep the answer under about 180 words unless the question explicitly asks "
     "for a list.\n"
     "8. Never invent a passage number, a quote or a source.\n"
+    "9. Be concise: answer in at most three sentences, or a short bulleted list "
+    "when the question asks for a list.\n"
+    "10. State each fact once. Do not restate the question and do not enumerate "
+    "or narrate the evidence.\n"
+    "11. Cite the single best passage per claim; do not pile up markers.\n"
+    "12. When you quote, quote at most 12 words and place the quote immediately "
+    "after the marker; otherwise paraphrase in your own words.\n"
+    "13. Do not echo passage headers, filenames or section names in the answer body.\n"
     "\n" + SYSTEM_HARDENING
 )
 

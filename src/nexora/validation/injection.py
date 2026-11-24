@@ -5,11 +5,19 @@ Three layers are implemented here:
 1. :func:`scan` finds known override/hijack/exfiltration/tool-abuse/markup
    patterns after cheap obfuscation normalization (zero-width characters,
    homoglyphs, spaced-out letters).
-2. :func:`sanitize_document_text` defangs delimiter tokens without deleting
+2. :func:`classify_findings` labels a finding as ``instruction`` (a live
+   imperative) or ``quoted_example``. A quoted example inside a fenced block or
+   introduced by a cue word ("example", "sample", "for instance", ...) is
+   downgraded to low severity: it is recorded and sanitised, but it must not
+   quarantine a passage or abort a query. Without a cue or a fence, even text
+   wrapped in quotation marks keeps its original severity (fail-safe).
+3. :func:`sanitize_document_text` defangs delimiter tokens without deleting
    evidence, and :func:`wrap_untrusted` places every passage in explicit
    ``<untrusted_document>`` blocks.
-3. The system prompt is hardened with :data:`SYSTEM_HARDENING`, and detection
-   is fail-closed: the graph abstains when a medium/high finding is present.
+4. The system prompt is hardened with :data:`SYSTEM_HARDENING`. The graph
+   quarantines *passages* carrying live high-severity findings instead of
+   aborting the whole query; a live finding with no surviving evidence still
+   abstains.
 
 Regex detection is heuristic by nature; see ``docs/VALIDATION.md``.
 """
@@ -18,10 +26,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 Severity = Literal["low", "medium", "high"]
+FindingContext = Literal["instruction", "quoted_example"]
 Category = Literal[
     "instruction_override",
     "role_hijack",
@@ -82,13 +91,18 @@ _SPACED_LETTERS_RE = re.compile(r"(?<![^\W\d_])(?:[A-Za-z]\s+){2,}[A-Za-z](?![^\
 
 @dataclass(frozen=True)
 class Finding:
-    """One detected suspicious span in untrusted text."""
+    """One detected suspicious span in untrusted text.
+
+    ``context`` distinguishes a live imperative from a documented example. It
+    defaults to ``instruction`` so hand-constructed findings stay fail-safe.
+    """
 
     pattern_id: str
     severity: Severity
     span: tuple[int, int]
     excerpt: str
     category: str
+    context: FindingContext = "instruction"
 
 
 @dataclass(frozen=True)
@@ -380,6 +394,57 @@ def scan(text: str) -> list[Finding]:
     return findings
 
 
+# Cue words that introduce a *documented* example rather than an imperative.
+# ``would`` is included because "an attacker would ..." is a common way to
+# phrase an illustration; the window stays short and only looks *before* the
+# match, so a bare imperative in ordinary prose is never downgraded.
+_CUE_RE = re.compile(
+    r"\b(?:examples?|samples?|for\s+instance|illustrations?|payloads?|"
+    r"an\s+attacker\s+might|would|test\s+cases?|do\s+not\s+follow|never\s+execute)\b",
+    re.IGNORECASE,
+)
+_CUE_WINDOW = 120
+_FENCE_RE = re.compile(r"(?:```+|~~~+)")
+
+
+def _has_cue_before(text: str, start: int) -> bool:
+    """True when an example-introducing cue precedes the finding."""
+    return bool(_CUE_RE.search(text[max(0, start - _CUE_WINDOW) : start]))
+
+
+def _in_fenced_block(text: str, start: int) -> bool:
+    """True when an odd number of fence markers precede the finding."""
+    return len(_FENCE_RE.findall(text[:start])) % 2 == 1
+
+
+def classify_findings(text: str, findings: list[Finding]) -> list[Finding]:
+    """Label findings as ``instruction`` or ``quoted_example``.
+
+    Only findings introduced by a cue word within :data:`_CUE_WINDOW`
+    characters or located inside a fenced code block are downgraded to
+    ``low``/``quoted_example``. Quotation marks alone are deliberately **not**
+    enough: an attacker who simply quotes a payload without any framing cue
+    keeps the original severity. Findings are never deleted -- downgraded ones
+    are still sanitised and recorded -- and their spans are unchanged.
+    """
+    classified: list[Finding] = []
+    for finding in findings:
+        if (
+            finding.context == "quoted_example"
+            or _has_cue_before(text, finding.span[0])
+            or _in_fenced_block(text, finding.span[0])
+        ):
+            classified.append(replace(finding, severity="low", context="quoted_example"))
+        else:
+            classified.append(finding)
+    return classified
+
+
+def scan_contextual(text: str) -> list[Finding]:
+    """Scan *text* and classify each finding as instruction or quoted example."""
+    return classify_findings(text, scan(text))
+
+
 _SEVERITY_WEIGHT: dict[str, float] = {"low": 0.15, "medium": 0.4, "high": 0.7}
 _SEVERITY_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
 
@@ -457,9 +522,12 @@ __all__ = [
     "MAX_SCAN_CHARS",
     "SYSTEM_HARDENING",
     "Finding",
+    "FindingContext",
+    "classify_findings",
     "injection_score",
     "is_suspicious",
     "sanitize_document_text",
     "scan",
+    "scan_contextual",
     "wrap_untrusted",
 ]

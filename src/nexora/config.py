@@ -95,7 +95,11 @@ class Settings(BaseSettings):
     llm_cache_enabled: bool = True
 
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.0-flash"
+    # gemini-2.0-flash returns 404 (retired). 3.1-flash-lite completed a full
+    # 48-case evaluation inside the free tier; 3.5-flash-lite is faster but
+    # hit HTTP 429 mid-run. Model availability changes: verify with
+    # scripts/dev_check.py before a real-provider run.
+    gemini_model: str = "gemini-3.1-flash-lite"
 
     openrouter_api_key: str | None = None
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
@@ -107,6 +111,9 @@ class Settings(BaseSettings):
 
     nvidia_api_key: str | None = None
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    # EOL since 2026-08-26 (API returns 410). No verified replacement exists;
+    # users must override this with a currently available NIM model. Verify
+    # with scripts/dev_check.py before use.
     nvidia_model: str = "meta/llama-3.1-70b-instruct"
 
     # --- rate limiting ---------------------------------------------------

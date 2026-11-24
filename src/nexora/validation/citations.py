@@ -27,6 +27,12 @@ MIN_FUZZY_TOKENS = 6
 DEFAULT_FUZZY_THRESHOLD = 0.8
 DEFAULT_QUOTE_WINDOW = 320
 
+#: Sentence-level paraphrase fallback. A sentence needs at least this many
+#: content tokens and this much containment of its own token set in the *single*
+#: cited chunk. Numbers/dates must additionally appear verbatim in that chunk.
+MIN_CONTAINMENT_TOKENS = 6
+CONTAINMENT_THRESHOLD = 0.75
+
 # Abbreviations that must not be mistaken for sentence boundaries.
 _ABBREVIATIONS = (
     "e.g",
@@ -64,6 +70,11 @@ _DECIMAL_RE = re.compile(r"(?<=\d)\.(?=\d)")
 _MARKER_RE = re.compile(r"\[([^\[\]]*)\]")
 _INDEX_LIST_RE = re.compile(r"\s*\d+(?:\s*,\s*\d+)*\s*\Z")
 _TOKEN_RE = re.compile(r"[^\W_]+(?:['’-][^\W_]+)?", re.UNICODE)
+# Numeric/date tokens: "30", "1.75", "2022-06-01", "$28" -> "28".
+_NUMERIC_RE = re.compile(r"(?<!\d)\d+(?:[.,/-]\d+)*(?!\d)")
+
+#: How a claim sentence was grounded. ``containment`` is the new paraphrase path.
+SupportMethod = Literal["exact", "fuzzy", "containment", "none"]
 
 # Light stop-word list used only for fuzzy content-token comparison.
 _STOPWORDS = frozenset(
@@ -179,6 +190,20 @@ class QuoteMatch:
     matched: bool
     method: Literal["exact", "fuzzy", "none"]
     score: float
+
+
+@dataclass(frozen=True)
+class ClaimSupportDetail:
+    """Rich outcome of sentence-level claim verification.
+
+    ``methods`` is aligned with the non-hedge sentences of the answer (in
+    order); ``counts`` always contains all four method keys, including zeros.
+    """
+
+    ratio: float
+    offending: list[str]
+    methods: list[SupportMethod]
+    counts: dict[str, int]
 
 
 @dataclass(frozen=True)
@@ -467,6 +492,95 @@ def _is_hedge(sentence: str) -> bool:
     return any(pattern.search(value) for pattern in _HEDGE_PATTERNS)
 
 
+def _numeric_tokens(sentence: str) -> list[str]:
+    """Numbers and dates that must survive verbatim into the cited chunk."""
+    return [match.group(0) for match in _NUMERIC_RE.finditer(sentence)]
+
+
+def _numeric_guard(sentence: str, chunk_text: str) -> bool:
+    """Reject a paraphrase that changes or invents a number/date/quantity."""
+    normalized = normalize_ws(chunk_text).casefold()
+    for number in _numeric_tokens(_MARKER_RE.sub(" ", sentence)):
+        pattern = rf"(?<!\d){re.escape(number)}(?!\d)"
+        if re.search(pattern, normalized) is None:
+            return False
+    return True
+
+
+def _containment_support(sentence: str, chunk_text: str) -> bool:
+    """Sentence-level paraphrase support against a *single* cited chunk.
+
+    Markers are removed before tokenisation so ``[1]`` digits cannot inflate
+    the token count. Short sentences are deliberately never supported by
+    containment alone: two or three common words overlap by chance.
+    """
+    tokens = _content_tokens(_MARKER_RE.sub(" ", sentence))
+    if len(tokens) < MIN_CONTAINMENT_TOKENS:
+        return False
+    token_set = set(tokens)
+    chunk_tokens = set(_content_tokens(chunk_text))
+    containment = len(token_set & chunk_tokens) / len(token_set)
+    if containment < CONTAINMENT_THRESHOLD:
+        return False
+    return _numeric_guard(sentence, chunk_text)
+
+
+def claim_support_detailed(
+    answer: str,
+    citations: Iterable[Citation],
+    passages: Iterable[RetrievedChunk],
+) -> ClaimSupportDetail:
+    """Verify each claim sentence, recording how it was supported.
+
+    Support methods, strongest first:
+
+    ``exact`` / ``fuzzy``
+        the parsed citation's quote verifies against its own chunk, unchanged;
+    ``containment``
+        no quote match, but the sentence has >= 6 content tokens, at least
+        75% of them occur in the *same* cited chunk and every number/date in
+        the sentence also occurs there;
+    ``none``
+        no valid marker, unresolvable marker, or insufficient overlap.
+
+    Multiple markers are **not** unioned: support is granted when any single
+    cited chunk satisfies the rule, so a fabrication cannot be assembled from
+    fragments of several passages. Pure framing and refusals are excluded.
+    """
+    citation_by_index = {citation.index: citation for citation in citations}
+    passage_by_chunk = {passage.chunk_id: passage.text for passage in passages}
+
+    methods: list[SupportMethod] = []
+    offending: list[str] = []
+    for sentence in split_sentences(answer):
+        if _is_hedge(sentence):
+            continue
+        method: SupportMethod = "none"
+        for marker in parse_markers(sentence):
+            citation = citation_by_index.get(marker.index)
+            if citation is None:
+                continue
+            chunk_text = passage_by_chunk.get(citation.chunk_id)
+            if chunk_text is None:
+                continue
+            quote_match = verify_quote(citation.quote, chunk_text)
+            if quote_match.matched:
+                method = "exact" if quote_match.method == "exact" else "fuzzy"
+                break
+            if _containment_support(sentence, chunk_text):
+                method = "containment"
+                break
+        methods.append(method)
+        if method == "none":
+            offending.append(sentence.strip())
+
+    supported = sum(1 for method in methods if method != "none")
+    unsupported = len(methods) - supported
+    ratio = unsupported / len(methods) if methods else 0.0
+    counts = {name: methods.count(name) for name in ("exact", "fuzzy", "containment", "none")}
+    return ClaimSupportDetail(round(ratio, 4), offending, methods, counts)
+
+
 def claim_support(
     answer: str,
     citations: Iterable[Citation],
@@ -474,39 +588,11 @@ def claim_support(
 ) -> tuple[float, list[str]]:
     """Return ``(unsupported_ratio, offending_sentences)`` for *answer*.
 
-    A sentence is supported when it contains a marker for a parsed citation
-    whose quote verifies against that citation's own passage. Pure framing
-    ("Based on the provided documents, ...") and refusals are excluded from
-    the denominator. The ratio is unsupported / (supported + unsupported),
-    or 0.0 when every sentence is framing.
+    A compatibility wrapper around :func:`claim_support_detailed` with the
+    richer exact/fuzzy/containment support set.
     """
-    citation_by_index = {citation.index: citation for citation in citations}
-    passage_by_chunk = {passage.chunk_id: passage.text for passage in passages}
-
-    supported = 0
-    unsupported = 0
-    offending: list[str] = []
-    for sentence in split_sentences(answer):
-        if _is_hedge(sentence):
-            continue
-        markers = parse_markers(sentence)
-        valid = False
-        for marker in markers:
-            citation = citation_by_index.get(marker.index)
-            if citation is None:
-                continue
-            text = passage_by_chunk.get(citation.chunk_id)
-            if text is not None and verify_quote(citation.quote, text).matched:
-                valid = True
-                break
-        if valid:
-            supported += 1
-        else:
-            unsupported += 1
-            offending.append(sentence.strip())
-    denominator = supported + unsupported
-    ratio = unsupported / denominator if denominator else 0.0
-    return round(ratio, 4), offending
+    detail = claim_support_detailed(answer, citations, passages)
+    return detail.ratio, detail.offending
 
 
 def validate_answer(
@@ -520,7 +606,8 @@ def validate_answer(
     """Parse, verify and score an answer against §6/§7 of the architecture."""
     parsed = parse_citations(answer, passages)
     q_ratio = quote_match_ratio(parsed.citations, passages)
-    u_ratio, _ = claim_support(answer, parsed.citations, passages)
+    support = claim_support_detailed(answer, parsed.citations, passages)
+    u_ratio = support.ratio
 
     reasons: list[str] = []
     if not passages:
@@ -569,16 +656,28 @@ def validate_answer(
         unsupported_claim_ratio=round(u_ratio, 4),
         injection_detected=injection_detected,
         reasons=reasons,
+        support_method_counts=support.counts,
+        sentence_support=[
+            {"sentence": sentence.strip(), "method": method}
+            for sentence, method in zip(
+                (s for s in split_sentences(answer) if not _is_hedge(s)),
+                support.methods,
+                strict=True,
+            )
+        ],
     )
     return parsed.citations, result
 
 
 __all__ = [
     "ABSTENTION_MESSAGE",
+    "ClaimSupportDetail",
     "CitationParseResult",
     "MarkerRef",
     "QuoteMatch",
+    "SupportMethod",
     "claim_support",
+    "claim_support_detailed",
     "extract_quote",
     "normalize_ws",
     "parse_citations",

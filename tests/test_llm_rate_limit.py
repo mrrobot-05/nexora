@@ -49,6 +49,9 @@ def no_sleep():
 
 @pytest.fixture
 def rl_settings(tmp_settings):
+    # GEMINI_URL in this module pins this model id; rate limiting is independent
+    # of the default model (see tests/test_default_models.py).
+    tmp_settings.gemini_model = "gemini-2.0-flash"
     tmp_settings.gemini_api_key = "gemini-fake"
     tmp_settings.openrouter_api_key = "openrouter-fake"
     tmp_settings.opencode_api_key = None

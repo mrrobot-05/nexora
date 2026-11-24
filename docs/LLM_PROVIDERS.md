@@ -7,14 +7,21 @@ makes the whole system runnable offline.
 
 | Provider | Key env var / model env var | Free-tier notes | Free model IDs (defaults; verify before use) |
 | --- | --- | --- | --- |
-| Gemini | `NEXORA_GEMINI_API_KEY`, `NEXORA_GEMINI_MODEL` | Google AI Studio key; generous free tier with per-minute/per-day quotas. `429` responses carry a `retryDelay` which we honour as a cooldown. | `gemini-2.0-flash` (default) |
+| Gemini | `NEXORA_GEMINI_API_KEY`, `NEXORA_GEMINI_MODEL` | Google AI Studio key; generous free tier with per-minute/per-day quotas. `429` responses carry a `retryDelay` which we honour as a cooldown. | `gemini-3.1-flash-lite` (default; verified on 2026-11-24 to complete a full 48-case run inside the free tier) |
 | OpenRouter | `NEXORA_OPENROUTER_API_KEY`, `NEXORA_OPENROUTER_MODEL`, `NEXORA_OPENROUTER_BASE_URL` | Only `:free` models are used by default; free models can change or disappear without notice. Requests send `HTTP-Referer`/`X-Title` for free-tier attribution. | `meta-llama/llama-3.3-70b-instruct:free` (default) |
 | OpenCode Zen | `NEXORA_OPENCODE_API_KEY`, `NEXORA_OPENCODE_MODEL`, `NEXORA_OPENCODE_BASE_URL` | Zen account/key required; free models rotate. | `grok-code` (default) |
-| NVIDIA NIM | `NEXORA_NVIDIA_API_KEY`, `NEXORA_NVIDIA_MODEL`, `NEXORA_NVIDIA_BASE_URL` | NVIDIA developer key; many NIM endpoints offer a free credit allowance, not unlimited free use. | `meta/llama-3.1-70b-instruct` (default) |
+| NVIDIA NIM | `NEXORA_NVIDIA_API_KEY`, `NEXORA_NVIDIA_MODEL`, `NEXORA_NVIDIA_BASE_URL` | NVIDIA developer key; many NIM endpoints offer a free credit allowance, not unlimited free use. | `meta/llama-3.1-70b-instruct` (default, **EOL since 2026-08-26**, returns HTTP 410 — no verified replacement, the user must override it) |
 
 Model availability, free-tier quotas and pricing change frequently. Every model ID
 above is **configurable** through its `NEXORA_*_MODEL` variable; check the provider's
 current model catalogue and swap the ID if a model is retired or rate-limited.
+`gemini-2.0-flash` returned 404 on 2026-11-24; `gemini-3.5-flash-lite` was faster
+but hit HTTP 429 at case 21 of 48 under the free tier, so the default is the
+slower but complete `gemini-3.1-flash-lite`. The NVIDIA default is EOL (410) and
+**must** be changed by the user before that provider can be used — no working
+replacement has been verified here. Run
+`$env:PYTHONPATH='src'; .\.venv\Scripts\python.exe scripts/dev_check.py`
+to verify which providers/models currently work before a real-provider run.
 No paid API is required: with no keys configured, the router automatically falls
 back to `mock`.
 

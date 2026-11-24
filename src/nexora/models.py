@@ -86,6 +86,12 @@ class ValidationResult(_NexoraModel):
     unsupported_claim_ratio: float = 0.0  # fraction of claims lacking evidence
     injection_detected: bool = False
     reasons: list[str] = Field(default_factory=list)
+    #: Additive diagnostics for claim-support verification. ``support_method_counts``
+    #: counts sentences resolved by exact/fuzzy quote, sentence-level
+    #: containment, or not at all; ``sentence_support`` records the method per
+    #: sentence in answer order. Both are empty for callers that skip validation.
+    support_method_counts: dict[str, int] = Field(default_factory=dict)
+    sentence_support: list[dict[str, str]] = Field(default_factory=list)
 
 
 class AnswerPayload(_NexoraModel):
@@ -179,6 +185,9 @@ class GraphState(TypedDict, total=False):
       degraded_reason  str | None — human-readable reason for the degradation,
                        carried into ``validation.reasons`` by the abstain node.
       metrics          dict[str, Any] — per-node latency/timing telemetry.
+       quarantined      list[dict] — quarantined passage records.
+       injection_mitigated bool — injection detected but neutralised by
+                        quarantine / quoted-example downgrade.
     """
 
     request: QueryRequest
@@ -193,6 +202,12 @@ class GraphState(TypedDict, total=False):
     retrieval_loops: int
     repair_loops: int
     context: str
+    #: Passages excluded by build_context because of a live high-severity
+    #: injection finding: chunk_id / categories / reason per entry.
+    quarantined: list[dict[str, Any]]
+    #: Injection was detected but mitigated (quarantine or quoted-example
+    #: downgrade); surviving evidence is usable, so no abstention is implied.
+    injection_mitigated: bool
     draft_answer: str
     parsed_citations: list[Citation]
     validation: ValidationResult

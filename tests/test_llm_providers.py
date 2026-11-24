@@ -33,6 +33,9 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 @pytest.fixture
 def configured(tmp_settings):
     """Settings with fake keys so no real credential can be used."""
+    # respx routes below pin this model id; the test is about request shapes,
+    # not the (independently tested) current default.
+    tmp_settings.gemini_model = "gemini-2.0-flash"
     tmp_settings.gemini_api_key = "gemini-fake-key"
     tmp_settings.openrouter_api_key = "openrouter-fake-key"
     tmp_settings.opencode_api_key = "opencode-fake-key"

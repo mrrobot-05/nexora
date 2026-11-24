@@ -57,6 +57,9 @@ def test_query_shape_and_citations(api):
         "unsupported_claim_ratio",
         "injection_detected",
         "reasons",
+        # additive claim-support diagnostics from the paraphrase fallback
+        "support_method_counts",
+        "sentence_support",
     }
     assert set(body["citations"][0]) == {
         "index",

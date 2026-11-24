@@ -34,7 +34,7 @@ from nexora.observability.tracing import (
 from nexora.storage.db import init_db
 from nexora.storage.repository import Repository
 
-from .nodes import GraphNodes, _evidence_sufficient, _injection_detected
+from .nodes import GraphNodes, _evidence_sufficient, _unmitigated_injection
 from .state import initial_state
 
 RECURSION_LIMIT = 40
@@ -122,7 +122,7 @@ def _retrieval_trace(final_state: dict[str, Any], metrics: dict[str, Any]) -> di
 
 def route_after_validation(state: GraphState) -> str:
     """Route citation repair, terminal abstention or finalization."""
-    if _injection_detected(state):
+    if _unmitigated_injection(state):
         return "abstain"
     if state.get("error") and not (state.get("draft_answer") or "").strip():
         return "abstain"

@@ -51,8 +51,8 @@ because `timed_node` otherwise replaces that mapping with its timing entry.
 | 2 | `retrieve` | `query`, `doc_ids`, `request.top_k`, `retrieval_loops` | `retrieved`, `dense_candidates`, `sparse_candidates`, `retrieval_loops+1`, retrieval timings in `metrics` |
 | 3 | `grade` | `retrieved`, `query`, `retrieval_loops` | `relevance_scores`, `should_rewrite`, advisory `evidence_sufficient`, best/strong counts in `metrics` |
 | 4 | `rewrite` | `query`, `retrieved`, `relevance_scores`, `rewritten_queries` | reformulated `query`, appended `rewritten_queries` |
-| 5 | `build_context` | `retrieved` | numbered `context`, **truncated** `retrieved` (keeps citation numbering aligned), `injection_detected`, optional `error="no context"` |
-| 6 | `generate` | `query`, `context` | `draft_answer`, `provider`, `metrics["llm"]` (tokens, model, latency, cache) |
+| 5 | `build_context` | `retrieved` | `quarantined`, `injection_detected`, `injection_mitigated`, numbered `context`, **filtered** `retrieved` (keeps citation numbering aligned), optional `error` |
+| 6 | `generate` | `query`, `context`, unmitigated injection/error | `draft_answer`, `provider`, `metrics["llm"]` (tokens, model, latency, cache) |
 | 7 | `validate_citations` | `draft_answer`, `retrieved`, injection flag | `parsed_citations`, `validation`, `should_repair`, verification ratios in `metrics` |
 | 8 | `repair` | `draft_answer`, `context`, `validation.reasons`, `repair_loops` | revised `draft_answer`, `repair_loops+1`, `metrics["repair_llm"]` |
 | 9 | `abstain` | `validation`, `error`, `trace_id` | `abstain=True`, fixed `answer_payload` |
@@ -71,12 +71,26 @@ Node implementation notes:
   filtered, and terms are borrowed only from passages scoring ≥ 0.30; otherwise
   a deterministic expansion (two longest distinctive terms from the best
   relevant chunk that are absent from the query) is used.  The node never fails.
-* **build_context** scans the *sanitized* passage text.  Medium/high findings set
-  the injection flag; low findings are recorded in `metrics["injection_findings"]`
-  but do **not** abstain (an imperative URL alone is a diagnostic hint, not a
-  refusal reason).
-* **generate** skips the LLM entirely when injection was detected or there is no
-  context, and catches `NexoraError` into `error` + an empty draft.
+* **build_context** scans each passage separately with `scan_contextual`. A
+  passage with a high-severity `instruction` finding is excluded and recorded in
+  `state["quarantined"]` as `{"chunk_id", "categories", "reason"}`; quoted
+  examples (cue word within 120 chars or a fenced block) are downgraded to low
+  severity, sanitised and kept. Numbering is assigned *after* quarantine by
+  `render_context`, so `[n]` is contiguous against the surviving `retrieved`.
+  `injection_detected` means "detected and mitigated": it is True for both
+  quarantined instructions and downgraded examples but no longer aborts by
+  itself. If no passage survives, `error` is
+  `"all retrieved passages were quarantined (prompt injection)"`. Reasons such
+  as `"1 passage quarantined: instruction_override"` are carried on
+  `validation.reasons`.
+* **generate** skips the LLM only for an *unmitigated* injection, a set error or
+  an empty context. A mitigated detection is diagnostic and may still be
+  answered, because the injected text is no longer in the prompt.
+* **validate_citations** passes only unmitigated injection to `validate_answer`;
+  on a mitigated detection it restores `injection_detected=True` and the
+  quarantine/quoted-example reason on the result without letting the flag
+  trigger abstention. `sentence_support` / `support_method_counts` from the
+  containment fallback are surfaced on `ValidationResult`.
 * **validate_citations** delegates to `validation.citations.validate_answer`.
 * **finalize** strips citations whose `chunk_id` is not in `retrieved`, renumbers
   `Citation.index` to contiguous `1..n` **in answer order**, and rewrites the
@@ -110,7 +124,7 @@ Compiled edges (from `graph.get_graph().edges`):
 | `grade` | `should_rewrite` | `rewrite` |
 | `grade` | `evidence_sufficient` | `build_context` |
 | `grade` | otherwise (no evidence, no loops left) | `abstain` |
-| `validate_citations` | injection detected | `abstain` |
+| `validate_citations` | unmitigated injection detected | `abstain` |
 | `validate_citations` | `error` and no draft | `abstain` |
 | `validate_citations` | `should_repair` | `repair` |
 | `validate_citations` | `validation.passed` | `finalize` |
@@ -203,7 +217,8 @@ Any row forces the terminal `abstain` node:
 | `quote_match_ratio < 0.5` | `validate_answer` | `quote match ratio 0.33 is below 0.50` |
 | Unresolvable `[n]` | `parse_citations` | `citation marker [9] has no matching passage` |
 | `unsupported_claim_ratio > 0.3` | `claim_support` | `unsupported claim ratio 0.50 exceeds 0.30` |
-| Injection in query or passage (medium/high) | `scan()` / `is_suspicious()` | `prompt injection detected in untrusted document text` |
+| Unmitigated injection in query or passage (medium/high) | `scan()` / `_unmitigated_injection()` | `prompt injection detected in untrusted document text` |
+| All passages quarantined | `build_context` | `all retrieved passages were quarantined (prompt injection)` |
 | Retrieval or LLM failure | `retrieve` / `generate` | the caught error text |
 | Empty context after budgeting | `build_context` | `no context` |
 
@@ -339,4 +354,4 @@ No-evidence run: `grade --not sufficient, no loops--> abstain --fixed message-->
 | `injection_detected` and `evidence_sufficient` are returned as advisory node outputs, but routing reads `validation.injection_detected` / `metrics["evidence_sufficient"]` | LangGraph drops keys not declared in the frozen `GraphState` TypedDict; the mirrored channels survive the compiled graph. |
 | `enable_llm_grading` and `context_token_budget` read via `getattr` with defaults | Avoids modifying the frozen `Settings` contract owned by stage 1. |
 | Retrieval-loop condition is `< max_graph_retrieval_loops` with the counter incremented in `retrieve` | Follows the stage-6 instruction literally; effective budget is documented in §5. |
-| No LLM call when injection is detected | Stronger fail-closed behaviour than §6 requires; the injected text never reaches the model. |
+| Per-passage quarantine instead of whole-query abort on detection | A document *about* prompt injection must stay queryable; quarantining the offending passage keeps the injected text out of the prompt, and quotes/examples are downgraded to low severity. Mitigated detection is reported in `validation.reasons` and no longer forces abstention. |

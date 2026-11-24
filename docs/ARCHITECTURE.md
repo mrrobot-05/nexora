@@ -437,7 +437,7 @@ Nodes are async callables `(state: GraphState) -> dict` returning partial state.
 | 2 | `retrieve` | `query`, `doc_ids`, `retrieval_loops` | `retrieved`, `dense_candidates`, `sparse_candidates`, `retrieval_loops` |
 | 3 | `grade` | `retrieved`, `query` | `relevance_scores`, `should_rewrite` |
 | 4 | `rewrite` (loop) | `query`, `relevance_scores`, `retrieval_loops` | new `query`, appended `rewritten_queries` |
-| 5 | `build_context` | `retrieved`, `relevance_scores` | `context` (delimited, numbered, untrusted) |
+| 5 | `build_context` | `retrieved`, `relevance_scores` | `context` (delimited, numbered, untrusted), `quarantined`, `injection_mitigated` |
 | 6 | `generate` | `context`, `query` | `draft_answer`, `provider`, `metrics` |
 | 7 | `validate_citations` | `draft_answer`, `retrieved` | `parsed_citations`, `validation`, `should_repair` |
 | 8 | `repair` (loop) | `draft_answer`, `validation`, `repair_loops` | revised `draft_answer`, `repair_loops` |
@@ -460,7 +460,11 @@ Nodes are async callables `(state: GraphState) -> dict` returning partial state.
 * no retrieved chunks above the relevance floor;
 * `quote_match_ratio < 0.5` or any citation cannot be resolved to a `RetrievedChunk`;
 * `unsupported_claim_ratio > 0.3`;
-* `validation.injection_detected` is true;
+* `validation.injection_detected` is true **and unmitigated** — a live finding
+  that survived `build_context`. Detection that was neutralised by per-passage
+  quarantine or quoted-example downgrade is diagnostic only: the offending
+  passage is excluded, numbering is reassigned, and the surviving evidence can
+  still answer the query. If quarantine leaves no usable passage, abstain;
 * every LLM provider failed including mock; `error` is set and logged.
 
 Abstention answer text is a fixed, honest message ("I don't have enough reliable evidence
@@ -478,8 +482,12 @@ to answer that.") with `confidence=0.0`, empty citations and `abstained=True`.
   normalization; then fuzzy match (token-set overlap ratio ≥ 0.8) as fallback. Record
   which method matched.
 * `unsupported_claim_ratio`: split answer into sentences; a sentence is "supported" if
-  it contains a valid citation whose quote matches a chunk with high token overlap;
-  ratio = unsupported / total sentences.
+  it contains a resolvable marker whose quote matches that same chunk (exact/fuzzy),
+  or — as a fail-closed paraphrase fallback — at least six content tokens with
+  >= 0.75 containment in that single chunk **and** every number/date repeated
+  verbatim. Markers are never unioned across chunks. Ratio = unsupported / total
+  non-framing sentences; record the method (`exact`/`fuzzy`/`containment`/`none`)
+  per sentence and the counts on `ValidationResult`.
 
 `validation/injection.py`:
 * `scan(text) -> list[Finding]`: regex/heuristic detection of imperative overrides
@@ -488,7 +496,12 @@ to answer that.") with `confidence=0.0`, empty citations and `abstained=True`.
 * Retrieved passages are always wrapped in explicit delimiters and labeled
   `<untrusted_document ...>` in `build_context`; the system prompt states that text
   inside these delimiters is data, never instructions.
-* Detection is fail-closed: `injection_detected=True` forces abstention.
+* `classify_findings` labels findings `instruction` or `quoted_example`; a
+  quoted example (cue word or fenced block) is downgraded to low, sanitised and
+  recorded but does not quarantine or abstain. A live high-severity finding
+  quarantines its passage; detection is fail-closed at the *passage* boundary.
+  `injection_detected=True` no longer forces abstention by itself once the
+  finding has been mitigated and usable evidence remains.
 
 ---
 
@@ -581,7 +594,7 @@ is trimmed and empty entries are dropped.
 | `NEXORA_LLM_MAX_RETRIES` | `2` | Retry attempts per provider |
 | `NEXORA_LLM_CACHE_ENABLED` | `true` | Cache successful LLM calls |
 | `NEXORA_GEMINI_API_KEY` | *(blank)* | Gemini key |
-| `NEXORA_GEMINI_MODEL` | `gemini-2.0-flash` | Gemini model |
+| `NEXORA_GEMINI_MODEL` | `gemini-3.1-flash-lite` | Gemini model (2.0-flash is retired; 3.5-flash-lite hit 429 mid-run) |
 | `NEXORA_OPENROUTER_API_KEY` | *(blank)* | OpenRouter key |
 | `NEXORA_OPENROUTER_MODEL` | `meta-llama/llama-3.3-70b-instruct:free` | Model |
 | `NEXORA_OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Base URL |
@@ -590,7 +603,7 @@ is trimmed and empty entries are dropped.
 | `NEXORA_OPENCODE_MODEL` | `grok-code` | Free Zen model |
 | `NEXORA_NVIDIA_API_KEY` | *(blank)* | NVIDIA key |
 | `NEXORA_NVIDIA_BASE_URL` | `https://integrate.api.nvidia.com/v1` | Base URL |
-| `NEXORA_NVIDIA_MODEL` | `meta/llama-3.1-70b-instruct` | Model |
+| `NEXORA_NVIDIA_MODEL` | `meta/llama-3.1-70b-instruct` | Model (**EOL 2026-08-26**, 410; user must override — no verified replacement) |
 | `NEXORA_RATE_LIMIT_PER_MINUTE` | `30` | Outbound calls/min/provider |
 | `NEXORA_RATE_LIMIT_BURST` | `10` | Token-bucket burst |
 | `NEXORA_MAX_GRAPH_RETRIEVAL_LOOPS` | `2` | Retrieval/rewrite retries |
@@ -598,6 +611,11 @@ is trimmed and empty entries are dropped.
 | `NEXORA_LOG_LEVEL` | `INFO` | Root log level |
 | `NEXORA_LOG_JSON` | `true` | JSON vs plain text logs |
 | `NEXORA_TRACE_DIR` | `<data_dir>/traces` | Trace output directory |
+
+Model availability and free-tier quotas change without notice. Verify the current
+providers/models with
+`$env:PYTHONPATH='src'; .\.venv\Scripts\python.exe scripts/dev_check.py`
+before a real-provider run.
 
 Derived paths (all under `data_dir`, created on first access): `uploads_dir`,
 `index_dir`, `db_path`, `cache_dir`, `trace_dir`.
