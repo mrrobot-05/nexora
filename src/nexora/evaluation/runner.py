@@ -24,7 +24,8 @@ import inspect
 import json
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -82,6 +83,62 @@ def _read_path(value: Any, path: str) -> Any:
     return value
 
 
+def _response_field(response: Any, name: str, default: Any = None) -> Any:
+    """Read a field from a pydantic response or a mapping without raising."""
+    if isinstance(response, Mapping):
+        return response.get(name, default)
+    return getattr(response, name, default)
+
+
+def _provider_for_case(response: Any, traces: Sequence[Mapping[str, Any]]) -> str:
+    """Resolve the responder already available in the response/trace data."""
+    explicit = _response_field(response, "provider", None)
+    if explicit:
+        return str(explicit)
+    for trace in traces:
+        for source in (trace, trace.get("graph_trace")):
+            if isinstance(source, Mapping) and source.get("provider"):
+                return str(source["provider"])
+    return "unknown"
+
+
+def contamination_verdict(
+    rows: Sequence[Mapping[str, Any]], requested_provider: str | None
+) -> tuple[dict[str, int], bool, str | None]:
+    """Summarise which provider actually answered each case.
+
+    Pure function over the per-case records the runner already stores; it never
+    queries traces or the network.  A mock-only run is a legitimate plumbing
+    check and is never contaminated.  For a real requested provider, a mock
+    answer or a degraded abstention makes the whole report unusable as a model
+    quality number.
+    """
+    mix = Counter(str(row.get("provider") or "unknown") for row in rows)
+    if (requested_provider or "").casefold() == "mock":
+        return dict(mix), False, None
+
+    mock_answered = [
+        str(row.get("id") or "?")
+        for row in rows
+        if str(row.get("provider") or "").casefold() == "mock"
+        and not row.get("abstained")
+        and not row.get("error")
+    ]
+    degraded = [
+        str(row.get("id") or "?") for row in rows if row.get("degraded") and row.get("abstained")
+    ]
+    details: list[str] = []
+    if mock_answered:
+        details.append(f"{len(mock_answered)} case(s) answered by mock: {', '.join(mock_answered)}")
+    if degraded:
+        details.append(
+            f"{len(degraded)} degraded abstentions (provider outage/rate limit): "
+            + ", ".join(degraded)
+        )
+    reason = "; ".join(details) or None
+    return dict(mix), bool(reason), reason
+
+
 class EvalReport(BaseModel):
     """Serializable summary of one evaluation run (also stored in SQLite)."""
 
@@ -98,6 +155,9 @@ class EvalReport(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     retrieval_resolution: dict[str, Any] = Field(default_factory=dict)
+    provider_mix: dict[str, int] = Field(default_factory=dict)
+    contaminated: bool = False
+    contamination_reason: str | None = None
 
 
 def _extract_chunk_ids(value: Any, depth: int = 0) -> list[str] | None:
@@ -198,6 +258,12 @@ class EvaluationRunner:
         ``AppState.embedder``).  When omitted, the runner reuses the graph's
         embedder or the one cached by ``get_embedder(settings)``.  Nothing is
         constructed here until :meth:`run` needs it.
+    retry_degraded, retry_delay_s, sleep:
+        Optional retry of degraded cases (last-resort mock after a provider
+        outage).  The trace records the degraded fallback, not the underlying
+        error class, so *any* degraded case is retried; deterministic failures
+        (invalid model, auth) never produce a degraded case.  ``sleep`` is
+        injectable so tests never wait.
     """
 
     def __init__(
@@ -211,7 +277,20 @@ class EvaluationRunner:
         concurrency: int = 1,
         manifest_path: str | Path | None = None,
         embedder: Any = None,
+        retry_degraded: int = 0,
+        retry_delay_s: float = 20.0,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
+        if retry_degraded < 0:
+            raise EvaluationError(
+                f"retry_degraded must be >= 0, got {retry_degraded!r}",
+                details={"retry_degraded": retry_degraded},
+            )
+        if retry_delay_s < 0:
+            raise EvaluationError(
+                f"retry_delay_s must be >= 0, got {retry_delay_s!r}",
+                details={"retry_delay_s": retry_delay_s},
+            )
         if concurrency not in SUPPORTED_CONCURRENCY:
             raise EvaluationError(
                 f"concurrency must be one of {SUPPORTED_CONCURRENCY}, got {concurrency!r}",
@@ -228,6 +307,9 @@ class EvaluationRunner:
         self.last_report: EvalReport | None = None
         self.embedder: Any = embedder
         self._embedder_resolved = embedder is not None
+        self.retry_degraded = int(retry_degraded)
+        self.retry_delay_s = float(retry_delay_s)
+        self._sleep = sleep or asyncio.sleep
 
     # --- semantic embedder plumbing ---------------------------------------
 
@@ -279,9 +361,17 @@ class EvaluationRunner:
         except Exception:  # noqa: BLE001 - diagnostics must never fail a run
             return None
 
+    def _trace_payloads(self, trace_id: str) -> list[Mapping[str, Any]]:
+        """Traces already available for one case (repo copy first, store copy second)."""
+        return [
+            trace
+            for trace in (self._trace_from_repo(trace_id), self._trace_from_store(trace_id))
+            if isinstance(trace, Mapping)
+        ]
+
     def _retrieved_ids(self, trace_id: str) -> list[str] | None:
         """Ordered retrieved chunk ids, or ``None`` when traces do not store them."""
-        for trace in (self._trace_from_repo(trace_id), self._trace_from_store(trace_id)):
+        for trace in self._trace_payloads(trace_id):
             found = _retrieved_from_trace(trace)
             if found is not None:
                 return found
@@ -300,15 +390,21 @@ class EvaluationRunner:
             error = f"{type(exc).__name__}: {exc}"
         latency_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 4)
 
+        traces: list[Mapping[str, Any]] = []
         retrieved: list[str] | None = None
         if response is not None:
             trace_id = getattr(response, "trace_id", None) or (
                 response.get("trace_id") if isinstance(response, Mapping) else None
             )
             if trace_id:
-                retrieved = self._retrieved_ids(str(trace_id))
+                traces = self._trace_payloads(str(trace_id))
+                for trace in traces:
+                    found = _retrieved_from_trace(trace)
+                    if found is not None:
+                        retrieved = found
+                        break
 
-        return metrics.per_case_report(
+        row = metrics.per_case_report(
             case,
             {
                 "response": response,
@@ -318,6 +414,31 @@ class EvaluationRunner:
             },
             embedder=self._resolve_embedder() if embedder is None else embedder,
         )
+        # Additive diagnostics used for the contamination verdict. They come
+        # from the response/traces already read above, not a new query.
+        row["provider"] = _provider_for_case(response, traces)
+        row["degraded"] = bool(_response_field(response, "degraded", False))
+        return row
+
+    async def _run_case_with_retries(
+        self, case: GoldenCase, embedder: Any, retries: int, delay_s: float
+    ) -> dict[str, Any]:
+        """Re-ask degraded cases after a delay; keep the last result.
+
+        A degraded case is the graph's last-resort mock answer after a provider
+        outage.  Traces record the fallback but not the underlying error class,
+        so any degraded case is eligible.  Deterministic failures (bad model,
+        auth) never reach this state.
+        """
+        row = await self._run_case(case, embedder=embedder)
+        attempts = 0
+        while attempts < retries and row.get("degraded"):
+            await self._sleep(delay_s)
+            attempts += 1
+            row = await self._run_case(case, embedder=embedder)
+        if attempts:
+            row["retry_attempts"] = attempts
+        return row
 
     async def _notify(
         self,
@@ -391,13 +512,21 @@ class EvaluationRunner:
         on_progress: Any = None,
         concurrency: int | None = None,
         run_id: str | None = None,
+        retry_degraded: int | None = None,
+        retry_delay_s: float | None = None,
     ) -> EvalReport:
         """Evaluate *cases* and return an :class:`EvalReport`.
 
         Concurrency is taken from the constructor (``1`` by default) unless
         *concurrency* overrides it.  Cases are always returned in input order
         even when executed concurrently.  Per-case exceptions become ``error``
-        rows and never abort the run.
+        rows and never abort the run.  Degraded cases are retried up to
+        *retry_degraded* times (constructor default) with *retry_delay_s*
+        between attempts; the injected sleeper keeps tests instant.
+
+        A run whose requested provider is real but whose cases were answered by
+        ``mock`` or degraded fallback is flagged as contaminated in the report
+        and in ``warnings``.  The caller decides whether to refuse it.
 
         The report is persisted once via ``repo.save_eval_run(...)`` when
         *persist* is true, and always written to
@@ -417,6 +546,13 @@ class EvaluationRunner:
             raise EvaluationError(
                 f"invalid run_id {run_id!r}: expected 1-80 characters from [A-Za-z0-9._-]",
                 details={"run_id": run_id},
+            )
+        retries = self.retry_degraded if retry_degraded is None else int(retry_degraded)
+        delay_s = self.retry_delay_s if retry_delay_s is None else float(retry_delay_s)
+        if retries < 0 or delay_s < 0:
+            raise EvaluationError(
+                "retry_degraded and retry_delay_s must be non-negative",
+                details={"retry_degraded": retries, "retry_delay_s": delay_s},
             )
         cases = list(cases)
         embedder = self._resolve_embedder()  # one instance for every case in the run
@@ -446,7 +582,9 @@ class EvaluationRunner:
 
         async def one(index: int, case: GoldenCase) -> dict[str, Any]:
             async with semaphore:
-                row = await self._run_case(resolved_cases[index].as_case(), embedder=embedder)
+                row = await self._run_case_with_retries(
+                    resolved_cases[index].as_case(), embedder, retries, delay_s
+                )
             if index in unresolved_by_index:
                 # An unresolved ground truth is NOT a zero score: exclude the
                 # retrieval metrics (and citation precision, which depends on
@@ -461,6 +599,12 @@ class EvaluationRunner:
         rows = await asyncio.gather(*(one(index, case) for index, case in enumerate(cases)))
         duration_ms = round(max(0.0, (time.perf_counter() - wall_start) * 1000.0), 4)
         aggregates = metrics.aggregate(rows)
+        requested_provider = str(getattr(self.settings, "llm_primary", "") or "")
+        provider_mix, contaminated, contamination_reason = contamination_verdict(
+            rows, requested_provider
+        )
+        if contaminated:
+            warnings.append(f"CONTAMINATED RUN: {contamination_reason}")
 
         redacted: dict[str, Any] = {}
         if self.settings is not None:
@@ -479,6 +623,9 @@ class EvaluationRunner:
                 "semantic_embedder": (
                     str(getattr(embedder, "name", "")) if embedder is not None else None
                 ),
+                "requested_provider": requested_provider,
+                "retry_degraded": retries,
+                "retry_delay_s": delay_s,
             }
         )
         resolved_run_id = (
@@ -498,6 +645,9 @@ class EvaluationRunner:
             config=redacted,
             warnings=warnings,
             retrieval_resolution=resolution,
+            provider_mix=provider_mix,
+            contaminated=contaminated,
+            contamination_reason=contamination_reason,
         )
         self.last_report = report
 
@@ -542,6 +692,8 @@ class EvaluationRunner:
         limit: int | None = None,
         ids: Sequence[str] | None = None,
         run_id: str | None = None,
+        retry_degraded: int | None = None,
+        retry_delay_s: float | None = None,
     ) -> EvalReport:
         """Load, filter and evaluate a golden JSONL file in one call.
 
@@ -562,7 +714,15 @@ class EvaluationRunner:
             on_progress=on_progress,
             concurrency=concurrency,
             run_id=run_id,
+            retry_degraded=retry_degraded,
+            retry_delay_s=retry_delay_s,
         )
 
 
-__all__ = ["RUN_ID_PATTERN", "SUPPORTED_CONCURRENCY", "EvalReport", "EvaluationRunner"]
+__all__ = [
+    "RUN_ID_PATTERN",
+    "SUPPORTED_CONCURRENCY",
+    "EvalReport",
+    "EvaluationRunner",
+    "contamination_verdict",
+]

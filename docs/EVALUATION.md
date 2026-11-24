@@ -368,3 +368,34 @@ of cases with retrieval metrics available. `runner.last_report_path` gives the
 JSON file written for the last run. `EvaluationError` is raised for bad
 datasets/concurrency; per-case graph exceptions are recorded in `per_item` and
 never abort a run.
+
+---
+
+## 7. Contamination and quota
+
+Every report now carries three additive fields derived from the per-case records
+the runner already stores (the response's `degraded` flag and the `provider`
+recorded in its trace — no extra queries):
+
+| Field | Meaning |
+| --- | --- |
+| `provider_mix` | Count of cases by the provider that actually answered (`unknown` when the trace has none) |
+| `contaminated` | `true` when a **real** requested provider had any case answered by `mock` or any degraded abstention; mock-only runs are never contaminated |
+| `contamination_reason` | `None`, or a semicolon-joined list naming the affected case ids, e.g. `1 case(s) answered by mock: q046; 2 degraded abstentions (provider outage/rate limit): q047, q048` |
+
+A contaminated run also gets a `CONTAMINATED RUN` entry in `warnings`; the human
+CLI prints a delimited banner above the table and the `--json` summary includes
+all three fields. **A contaminated run's metrics must never be presented as
+model quality** — they describe a mixture of providers and outages. In a CI gate,
+pass `--fail-on-contamination` (default off) to exit non-zero *after* the report
+has been written; the same run without the flag still exits 0 unless another
+gate fails, which keeps offline mock plumbing checks usable.
+
+For quota-friendly retries, `--retry-degraded N` (default 0) re-asks a degraded
+case up to N times, waiting `--retry-delay SECONDS` (default 20) between
+attempts. The runner holds the retry loop and an injectable sleeper; the LLM
+router is untouched. Traces record the degraded fallback but not the underlying
+error class, so **any** degraded case is eligible — deterministic failures such
+as an invalid model or rejected key never enter the degraded state, so they are
+not retried. Each retried row carries `retry_attempts`; if the last attempt is
+still degraded the run remains contaminated.

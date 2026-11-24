@@ -87,6 +87,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--fail-metric", default="recall@k", help="metric checked by --fail-under")
     parser.add_argument(
+        "--fail-on-contamination",
+        action="store_true",
+        help="exit non-zero when a real-provider run contains mock or degraded cases",
+    )
+    parser.add_argument(
+        "--retry-degraded",
+        type=int,
+        default=0,
+        help="re-run each degraded case up to N times (default 0; quota-friendly)",
+    )
+    parser.add_argument(
+        "--retry-delay",
+        type=float,
+        default=20.0,
+        help="seconds to wait between degraded-case retries (default 20)",
+    )
+    parser.add_argument(
         "--allow-unresolved",
         action="store_true",
         help="downgrade a wholesale golden-id resolution failure to a warning",
@@ -186,6 +203,14 @@ def _print_human(report: Any, report_path: Path, dataset_path: str, fail_metric:
     print(f"  duration  : {report.duration_ms:.4f} ms")
     print(f"  gate      : {fail_metric} >= {_format_value(report.metrics.get(fail_metric))}")
 
+    if getattr(report, "contaminated", False):
+        reason = getattr(report, "contamination_reason", None) or "unknown provider contamination"
+        mix = getattr(report, "provider_mix", {}) or {}
+        print("!" * 78)
+        print(f"!! METRICS ARE CONTAMINATED: {reason}. Do not cite these numbers as model quality.")
+        print(f"!! provider mix: {mix}")
+        print("!" * 78)
+
     print("\nMetrics")
     print(f"  {'metric':<27} {'value':>12} {'n':>5}")
     print("  " + "-" * 46)
@@ -271,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
                 name=args.name,
                 on_progress=progress,
                 concurrency=args.concurrency,
+                retry_degraded=args.retry_degraded,
+                retry_delay_s=args.retry_delay,
             )
         )
         report_path = runner.last_report_path or Path("reports")
@@ -313,6 +340,8 @@ def main(argv: list[str] | None = None) -> int:
             failure_reason = (
                 f"{args.fail_metric}={float(value):.4f} below --fail-under {args.fail_under}"
             )
+        if args.fail_on_contamination and getattr(report, "contaminated", False):
+            failure_reason = f"CONTAMINATED RUN: {report.contamination_reason}"
         passed = failure_reason is None
 
         if args.json:
@@ -330,6 +359,10 @@ def main(argv: list[str] | None = None) -> int:
                 "failure_reason": failure_reason,
                 "warnings": list(getattr(report, "warnings", None) or []),
                 "retrieval_resolution": resolution,
+                "provider_mix": dict(getattr(report, "provider_mix", None) or {}),
+                "contaminated": bool(getattr(report, "contaminated", False)),
+                "contamination_reason": getattr(report, "contamination_reason", None),
+                "fail_on_contamination": args.fail_on_contamination,
                 "allow_unresolved": args.allow_unresolved,
             }
             print(json.dumps(summary, ensure_ascii=False, indent=2))

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,6 +48,9 @@ def test_cli_help_exits_zero_and_lists_flags(cli_module, capsys: pytest.CaptureF
         "--seed-demo",
         "--fail-under",
         "--fail-metric",
+        "--fail-on-contamination",
+        "--retry-degraded",
+        "--retry-delay",
         "--json",
     ):
         assert flag in output
@@ -57,6 +62,8 @@ def test_cli_parser_defaults_and_filters(cli_module) -> None:
     assert defaults.limit is None and defaults.concurrency == 1
     assert defaults.fail_metric == "recall@k" and defaults.fail_under == 0.0
     assert defaults.provider is None and defaults.seed_demo is False
+    assert defaults.fail_on_contamination is False
+    assert defaults.retry_degraded == 0 and defaults.retry_delay == 20.0
     parsed = parser.parse_args(
         [
             "--tag",
@@ -96,3 +103,90 @@ def test_format_value_handles_unavailable_metrics(cli_module) -> None:
     assert cli_module._format_value(None) == "unavailable"
     assert cli_module._format_value(0.5) == "0.5000"
     assert cli_module._format_value(True) == "yes"
+
+
+def test_cli_human_banner_on_contaminated_report(
+    cli_module, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    report = SimpleNamespace(
+        name="dirty",
+        run_id="test-run",
+        cases=1,
+        duration_ms=1.0,
+        metrics={"answered": 1, "abstained": 0, "errors": 0},
+        per_item=[],
+        contaminated=True,
+        contamination_reason="1 case(s) answered by mock: q001",
+        provider_mix={"mock": 1},
+    )
+    cli_module._print_human(report, tmp_path / "report.json", "golden.jsonl", "recall@k")
+    out = capsys.readouterr().out
+    assert "!! METRICS ARE CONTAMINATED:" in out
+    assert "Do not cite these numbers as model quality." in out
+    assert "provider mix: {'mock': 1}" in out
+
+
+def test_cli_fail_on_contamination_exits_nonzero_and_reports_fields(
+    cli_module,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    from nexora.config import Settings
+    from nexora.models import Citation, QueryResponse, ValidationResult
+
+    response = QueryResponse(
+        answer="Refunds are available within 30 days.",
+        citations=[
+            Citation(index=1, chunk_id="b", doc_id="doc1", filename="faq.txt", quote="30 days")
+        ],
+        confidence=0.8,
+        abstained=False,
+        validation=ValidationResult(passed=True, quote_match_ratio=1.0),
+        trace_id="tr_mock",
+    )
+
+    class FakeGraph:
+        async def answer(self, request):  # noqa: ANN001 - test double
+            return response
+
+    class FakeRepo:
+        def get_trace(self, trace_id: str) -> dict:
+            return {"provider": "mock", "graph_trace": {"retrieved_chunk_ids": ["b"]}}
+
+        def save_eval_run(self, *args, **kwargs):  # noqa: ANN002, ANN003 - test double
+            return {}
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        llm_primary="gemini",
+        llm_fallback=["mock"],
+        embedding_backend="hash",
+    )
+    monkeypatch.setattr(
+        cli_module, "_build_stack", lambda args: (settings, FakeRepo(), FakeGraph(), None)
+    )
+    monkeypatch.chdir(tmp_path)
+    argv = [
+        "--dataset",
+        str(ROOT / "data" / "eval" / "golden.jsonl"),
+        "--limit",
+        "1",
+        "--provider",
+        "gemini",
+        "--fail-on-contamination",
+        "--allow-unresolved",
+        "--json",
+        "--quiet",
+    ]
+    code = cli_module.main(argv)
+    summary = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert summary["contaminated"] is True
+    assert summary["provider_mix"] == {"mock": 1}
+    assert "q001" in (summary["contamination_reason"] or "")
+    assert summary["fail_on_contamination"] is True
+    assert any(w.startswith("CONTAMINATED RUN") for w in summary["warnings"])
+
+    # Default behaviour stays non-blocking: same report, no flag -> exit 0.
+    assert cli_module.main(argv[:6] + ["--allow-unresolved", "--json", "--quiet"]) == 0

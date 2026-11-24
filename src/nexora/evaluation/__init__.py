@@ -9,12 +9,13 @@ from .metrics import (
     semantic_answer_similarity,
     semantic_answer_similarity_batch,
 )
-from .runner import EvalReport, EvaluationRunner
+from .runner import EvalReport, EvaluationRunner, contamination_verdict
 
 __all__ = [
     "DatasetStats",
     "EvalReport",
     "EvaluationRunner",
+    "contamination_verdict",
     "GoldenCase",
     "aggregate",
     "answer_containment",
