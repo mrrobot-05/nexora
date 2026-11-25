@@ -43,6 +43,7 @@ def test_cli_help_exits_zero_and_lists_flags(cli_module, capsys: pytest.CaptureF
         "--limit",
         "--tag",
         "--difficulty",
+        "--ids",
         "--concurrency",
         "--provider",
         "--seed-demo",
@@ -60,6 +61,7 @@ def test_cli_parser_defaults_and_filters(cli_module) -> None:
     parser = cli_module.build_parser()
     defaults = parser.parse_args([])
     assert defaults.limit is None and defaults.concurrency == 1
+    assert defaults.ids is None
     assert defaults.fail_metric == "recall@k" and defaults.fail_under == 0.0
     assert defaults.provider is None and defaults.seed_demo is False
     assert defaults.fail_on_contamination is False
@@ -72,6 +74,8 @@ def test_cli_parser_defaults_and_filters(cli_module) -> None:
             "abstain",
             "--difficulty",
             "hard",
+            "--ids",
+            "q001,q003",
             "--limit",
             "5",
             "--concurrency",
@@ -82,6 +86,7 @@ def test_cli_parser_defaults_and_filters(cli_module) -> None:
     )
     assert parsed.tag == ["security", "abstain"]
     assert parsed.difficulty == ["hard"]
+    assert parsed.ids == "q001,q003"
     assert (parsed.limit, parsed.concurrency, parsed.json, parsed.quiet) == (5, 2, True, True)
 
 
@@ -190,3 +195,79 @@ def test_cli_fail_on_contamination_exits_nonzero_and_reports_fields(
 
     # Default behaviour stays non-blocking: same report, no flag -> exit 0.
     assert cli_module.main(argv[:6] + ["--allow-unresolved", "--json", "--quiet"]) == 0
+
+
+def test_parse_case_ids_validates_unknown_empty_and_duplicates(cli_module) -> None:
+    cases = [SimpleNamespace(id="q001"), SimpleNamespace(id="q003")]
+    assert cli_module.parse_case_ids("q001, q003", cases) == ["q001", "q003"]
+    assert cli_module.parse_case_ids(None, cases) is None
+    assert cli_module.parse_case_ids("q003,q003", cases) == ["q003"]
+    for raw in ("", "  ", "q001,", "q999"):
+        with pytest.raises(ValueError):
+            cli_module.parse_case_ids(raw, cases)
+
+
+def test_cli_rejects_unknown_and_empty_ids(cli_module, capsys: pytest.CaptureFixture) -> None:
+    base = ["--dataset", str(ROOT / "data" / "eval" / "golden.jsonl"), "--limit", "1"]
+    assert cli_module.main(base + ["--ids", "q999"]) == 2
+    assert "unknown case id(s)" in capsys.readouterr().err
+    assert cli_module.main(base + ["--ids", " "]) == 2
+    assert "--ids requires" in capsys.readouterr().err
+
+
+def _install_fake_stack(cli_module, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nexora.config import Settings
+    from nexora.models import Citation, QueryResponse, ValidationResult
+
+    response = QueryResponse(
+        answer="Refunds are available within 30 days.",
+        citations=[
+            Citation(index=1, chunk_id="b", doc_id="doc1", filename="faq.txt", quote="30 days")
+        ],
+        confidence=0.8,
+        abstained=False,
+        validation=ValidationResult(passed=True, quote_match_ratio=1.0),
+        trace_id="tr_subset",
+    )
+
+    class FakeGraph:
+        async def answer(self, request):  # noqa: ANN001 - test double
+            return response
+
+    class FakeRepo:
+        def get_trace(self, trace_id: str) -> dict:
+            return {"graph_trace": {"retrieved_chunk_ids": ["b"]}}
+
+        def save_eval_run(self, *args, **kwargs):  # noqa: ANN002, ANN003 - test double
+            return {}
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        llm_primary="mock",
+        llm_fallback=["mock"],
+        embedding_backend="hash",
+    )
+    monkeypatch.setattr(
+        cli_module, "_build_stack", lambda args: (settings, FakeRepo(), FakeGraph(), None)
+    )
+    monkeypatch.chdir(tmp_path)
+
+
+def test_cli_ids_subset_and_composition(
+    cli_module, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    dataset = str(ROOT / "data" / "eval" / "golden.jsonl")
+
+    def run(extra: list[str]) -> list[str]:
+        _install_fake_stack(cli_module, tmp_path, monkeypatch)
+        code = cli_module.main(
+            ["--dataset", dataset, *extra, "--allow-unresolved", "--json", "--quiet"]
+        )
+        assert code == 0
+        summary = json.loads(capsys.readouterr().out)
+        written = json.loads(Path(summary["report_path"]).read_text(encoding="utf-8"))
+        return [row["id"] for row in written["per_item"]]
+
+    assert run(["--ids", "q001,q003"]) == ["q001", "q003"]
+    # ids ∩ difficulty, then limit (dataset order): q001/q002 are easy, q040/q041 hard.
+    assert run(["--ids", "q001,q002,q040,q041", "--difficulty", "hard", "--limit", "1"]) == ["q040"]
