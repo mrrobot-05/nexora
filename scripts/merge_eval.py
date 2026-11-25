@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--expect-code-rev",
         default=None,
-        help="code revision for all inputs; reports do not carry one, so this is required",
+        help="informational git revision only; answer compatibility uses the source fingerprint",
     )
     parser.add_argument("--name", default="merged", help="name of the merged report")
     parser.add_argument("--run-id", default=None, help="optional explicit run id")
@@ -94,9 +94,9 @@ def _check_compatibility(
     dataset: Path,
     expected_provider: str | None,
     expected_model: str | None,
-    expected_code_rev: str | None,
-) -> tuple[str | None, str | None, str | None, list[str]]:
-    """Return (provider, model, code_rev, problems); never merge on mismatch."""
+    expected_fingerprint: str,
+) -> tuple[str | None, str | None, list[str]]:
+    """Return (provider, model, problems); never merge on a compatibility mismatch."""
     problems: list[str] = []
     if not dataset.is_file():
         problems.append(f"dataset not found: {dataset}")
@@ -138,21 +138,20 @@ def _check_compatibility(
             problems.append(
                 f"dataset mismatch: expected {str(dataset)!r}, got {report.get('dataset')!r}"
             )
-        actual_rev = config.get("code_rev") or config.get("git_rev")
-        if actual_rev:
-            if expected_code_rev is None:
-                problems.append("report declares a code revision but no --expect-code-rev given")
-            elif str(actual_rev) != expected_code_rev:
-                problems.append(
-                    f"code revision mismatch: expected {expected_code_rev!r}, got {actual_rev!r}"
-                )
-    if expected_code_rev is None:
-        problems.append("no --expect-code-rev given; reports do not carry a code revision")
-    return provider, model, expected_code_rev, problems
+        actual_fingerprint = config.get("answer_source_fingerprint")
+        if not actual_fingerprint:
+            problems.append("answer_source_fingerprint missing from report")
+        elif str(actual_fingerprint) != expected_fingerprint:
+            problems.append(
+                "answer_source_fingerprint mismatch: "
+                f"expected {expected_fingerprint[:12]}…, got {str(actual_fingerprint)[:12]}…"
+            )
+        # A git revision is informational: tooling commits do not change answers.
+    return provider, model, problems
 
 
 def main(argv: list[str] | None = None) -> int:
-    from nexora.evaluation import metrics
+    from nexora.evaluation import answer_source_fingerprint, metrics
     from nexora.evaluation.dataset import load_dataset
 
     args = build_parser().parse_args(argv)
@@ -173,8 +172,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"REFUSED: cannot read {path}: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 2
 
-    provider, model, code_rev, problems = _check_compatibility(
-        reports, dataset, args.expect_provider, args.expect_model, args.expect_code_rev
+    fingerprint = answer_source_fingerprint()
+    provider, model, problems = _check_compatibility(
+        reports, dataset, args.expect_provider, args.expect_model, fingerprint
     )
     if problems:
         print("REFUSED: incompatible reports", file=sys.stderr)
@@ -236,7 +236,8 @@ def main(argv: list[str] | None = None) -> int:
         "config": {
             "requested_provider": provider,
             "expected_model": model,
-            "code_rev": code_rev,
+            "answer_source_fingerprint": fingerprint,
+            "code_rev_informational": args.expect_code_rev,
             "golden_digest": _digest(dataset) if dataset.is_file() else None,
             "embedding_backend": (reports[0].get("config") or {}).get("embedding_backend"),
             "merge": True,

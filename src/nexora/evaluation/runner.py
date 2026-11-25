@@ -20,6 +20,7 @@ it for the whole run.  If no embedder can be reached or it raises, the metric is
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import re
@@ -50,6 +51,44 @@ SUPPORTED_CONCURRENCY = (1, 2, 4)
 #: Caller-supplied run ids are also used as JSON report file names, so they must
 #: stay short, filesystem-safe and free of path separators.
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+
+#: Source paths that can change answers. Eval tooling, scripts and docs are
+#: deliberately excluded so a harness change never invalidates a real row.
+ANSWER_SOURCE_PATHS = (
+    "nexora/graph",
+    "nexora/validation",
+    "nexora/retrieval",
+    "nexora/llm",
+    "nexora/ingestion",
+    "nexora/config.py",
+)
+
+
+def answer_source_fingerprint(source_root: str | Path | None = None) -> str:
+    """Stable SHA-256 over answer-affecting source paths and file bytes.
+
+    Only ``*.py`` files under the listed paths are hashed; names are relative
+    and sorted, so the value is independent of timestamps and checkout path.
+    """
+    root = Path(source_root) if source_root is not None else Path(__file__).resolve().parents[2]
+    digest = hashlib.sha256()
+    for relative in ANSWER_SOURCE_PATHS:
+        target = root / relative
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\n")
+        if target.is_file():
+            files = [target]
+        elif target.is_dir():
+            files = sorted(path for path in target.rglob("*.py") if path.is_file())
+        else:
+            continue
+        for path in files:
+            digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\n")
+    return digest.hexdigest()
+
 
 #: Trace keys known to hold the *ordered retrieved ranking* (not citations).
 _RETRIEVAL_KEYS = (
@@ -627,6 +666,7 @@ class EvaluationRunner:
                     str(getattr(embedder, "name", "")) if embedder is not None else None
                 ),
                 "requested_provider": requested_provider,
+                "answer_source_fingerprint": answer_source_fingerprint(),
                 "retry_degraded": retries,
                 "retry_delay_s": delay_s,
             }
@@ -725,7 +765,9 @@ class EvaluationRunner:
 __all__ = [
     "RUN_ID_PATTERN",
     "SUPPORTED_CONCURRENCY",
+    "ANSWER_SOURCE_PATHS",
     "EvalReport",
     "EvaluationRunner",
+    "answer_source_fingerprint",
     "contamination_verdict",
 ]

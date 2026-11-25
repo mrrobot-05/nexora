@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from nexora.evaluation import metrics
+from nexora.evaluation import answer_source_fingerprint, metrics
 
 ROOT = Path(__file__).resolve().parents[1]
 MERGE = ROOT / "scripts" / "merge_eval.py"
@@ -95,6 +95,7 @@ def _report(
         "gemini_model": model,
         "embedding_backend": "hash",
         "concurrency": 1,
+        "answer_source_fingerprint": answer_source_fingerprint(ROOT / "src"),
     }
     if code_rev:
         config["code_rev"] = code_rev
@@ -144,16 +145,28 @@ def test_merge_refuses_mismatched_model(
     assert "model mismatch" in capsys.readouterr().err
 
 
-def test_merge_requires_code_rev(
+def test_merge_refuses_fingerprint_mismatch(
     merge_module, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     golden = _golden(tmp_path)
     a = _report(tmp_path, "a", rows=[_row("q001")], dataset=golden)
-    argv = _args(golden, [a], tmp_path / "out.json")
-    argv.remove("abc123")
-    argv.remove("--expect-code-rev")
-    assert merge_module.main(argv) == 2
-    assert "code revision" in capsys.readouterr().err
+    data = json.loads(a.read_text(encoding="utf-8"))
+    data["config"]["answer_source_fingerprint"] = "0" * 64
+    a.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert merge_module.main(_args(golden, [a], tmp_path / "out.json")) == 2
+    assert "answer_source_fingerprint mismatch" in capsys.readouterr().err
+
+
+def test_git_revision_is_informational(merge_module, tmp_path: Path) -> None:
+    golden = _golden(tmp_path)
+    a = _report(tmp_path, "a", rows=[_row("q001")], dataset=golden, code_rev="rev-a")
+    b = _report(tmp_path, "b", rows=[_row("q002")], dataset=golden, code_rev="rev-b")
+    output = tmp_path / "out.json"
+    assert merge_module.main(_args(golden, [a, b], output, "--allow-missing")) == 0
+    assert (
+        json.loads(output.read_text(encoding="utf-8"))["config"]["code_rev_informational"]
+        == "abc123"
+    )
 
 
 def test_merge_discards_mock_and_degraded_rows(merge_module, tmp_path: Path) -> None:

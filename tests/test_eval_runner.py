@@ -19,7 +19,13 @@ import pytest
 from nexora.config import Settings
 from nexora.evaluation import metrics
 from nexora.evaluation.dataset import GoldenCase, load_dataset
-from nexora.evaluation.runner import EvalReport, EvaluationRunner, _retrieved_from_trace
+from nexora.evaluation.runner import (
+    ANSWER_SOURCE_PATHS,
+    EvalReport,
+    EvaluationRunner,
+    _retrieved_from_trace,
+    answer_source_fingerprint,
+)
 from nexora.models import Citation, QueryResponse, ValidationResult
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -281,6 +287,30 @@ async def test_runner_run_from_file_filters_dataset(tmp_path: Path) -> None:
     assert report.cases == 2
     assert [row["id"] for row in report.per_item] == ["q001", "q002"]
     assert runner.dataset_path == Path(GOLDEN)
+
+
+def test_answer_source_fingerprint_tracks_only_answer_sources(tmp_path: Path) -> None:
+    source_root = tmp_path / "src"
+    for relative in ANSWER_SOURCE_PATHS:
+        target = source_root / relative
+        if relative.endswith(".py"):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("CONFIG = 1\n", encoding="utf-8")
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+    prompts = source_root / "nexora" / "graph" / "prompts.py"
+    prompts.write_text("SYSTEM_ANSWER = 'v1'\n", encoding="utf-8")
+    before = answer_source_fingerprint(source_root)
+
+    prompts.write_text("SYSTEM_ANSWER = 'v2'\n", encoding="utf-8")
+    after_prompt_change = answer_source_fingerprint(source_root)
+    assert after_prompt_change != before
+
+    script = tmp_path / "scripts" / "run_eval.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("FLAG = 1\n", encoding="utf-8")
+    script.write_text("FLAG = 2\n", encoding="utf-8")
+    assert answer_source_fingerprint(source_root) == after_prompt_change
 
 
 def test_retrieved_from_trace_extractors() -> None:
