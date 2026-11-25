@@ -234,3 +234,22 @@ in the CLI table. **Integrity regression:** `wrong_fact` 0→1 (q030) and
 `under_abstention` 0→1 (q042), so the rerank A/B was not run; provider mix was
 45 gemini / 3 mock after a 429 at case 46. Full taxonomy, per-flip citation
 audit and verdict are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
+
+---
+
+## Final merged measurement (gemini/gemini-3.1-flash-lite)
+
+A single clean 48-case arm was impossible after 389 upstream HTTP 503s and
+28 timeouts, so eligible real-provider rows from four sessions at code `5a2f614`
+were merged with `scripts/merge_eval.py` (provider/model/backend/golden/code-rev
+compatibility enforced; newest eligible row per id wins).
+Coverage is **39/48** (`provider_mix={'gemini': 39}`, `contaminated=false`);
+nine ids remain missing after two rest passes: q025, q026, q033, q035, q044,
+q045, q046, q047, q048. Answer-level headline numbers: 32 answered / 7 abstained,
+answer_similarity **0.5710**, faithfulness **0.8333**, abstention_accuracy
+**0.9231**, citation_precision **0.7344** (n=32), citation_recall **0.6538**,
+semantic_similarity **0.6798**, answer_containment **0.8249**, numeric_agreement
+**0.8387** (n=31). `wrong_fact=0` and `under_abstention=0`; all 39 quotes are
+substrings. This is a partial set, not a like-for-like 48-case baseline —
+full provenance, taxonomy and caveats are in
+[`docs/RESULTS_LLM.md`](RESULTS_LLM.md).

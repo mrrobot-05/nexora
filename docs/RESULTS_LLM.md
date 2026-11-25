@@ -577,20 +577,84 @@ unqualified improvement.
 
 ---
 
-## Operational note: final arm blocked by upstream quota (2026-11-25)
+## Final merged measurement (2026-11-26)
 
-A final uncontaminated 48-case arm could **not** be produced on 2026-11-25.
-Two full attempts both failed the `--fail-on-contamination` gate after sustained
-Gemini 503 "high demand" responses and 60 s timeouts; the second attempt also
-hit an HTTP 429 quota exhaustion late in the run, after which Gemini was cooled
-down and the remaining cases fell through to mock. No local token-bucket
-throttling occurred, and the configured OpenRouter/NVIDIA fallbacks had no
-usable model, so no real secondary provider rescued those cases. The conditional
-rerank arm was therefore not run.
+A single clean 48-case arm could not be produced: the two full attempts at
+`5a2f614` failed the contamination gate after **389 HTTP 503 "high demand"
+responses and 28 × 60 s timeouts**, plus one HTTP 429 quota exhaustion late in
+the second attempt. No local token-bucket throttling occurred; OpenRouter free
+slugs returned 404, NVIDIA models 410 and OpenCode had no key, so no real
+fallback rescued the affected cases. Individual per-case rows were still real
+Gemini calls on identical code/model/corpus/temperature 0, so eligible rows were
+assembled with `scripts/merge_eval.py` instead of re-running them.
 
-**No metrics from those two attempts are citable as model quality.** The last
-citable answer-quality baseline in this file remains the earlier recorded
-Gemini baseline and its documented lineage; the blocked attempts are retained
-only as gitignored `reports/` artifacts for operational diagnosis. A clean final
-measurement requires a quota reset or a working paid/alternative provider.
+**Merge rules.** Inputs must share requested provider, model, embedding backend,
+golden dataset digest and declared code revision (`--expect-code-rev 5a2f614`);
+a mismatch refuses with a field-by-field diff. A row is eligible only when its
+executed `provider` equals the requested provider and `degraded` is false; mock
+and degraded rows are discarded. For each id the newest report by `started_at`
+wins. Metrics come from the existing `aggregate()` over the chosen rows;
+`provider_mix` is recomputed, `contaminated` is asserted false, and provenance
+lists each file, run id, wall time and ids contributed. Total wall time is not
+meaningful across sessions.
+
+**Coverage.** Eligible rows: attempt 1 = 28, attempt 2 = 31 (union 37),
+`final2-rest-1` = 1 (q001), `final2-rest-2` = 1 (q003) → **39/48 eligible rows**.
+Nine ids remain missing after the two permitted rest passes:
+**q025, q026, q033, q035, q044, q045, q046, q047, q048**. The merged report is
+`reports/final_merged_39.json` (`n_cases=39`, `provider_mix={'gemini': 39}`,
+`contaminated=false`). This is a **partial** measurement, not a full 48-case
+baseline.
+
+| Session | Run id | Wall ms | Rows contributed |
+| --- | --- | ---: | ---: |
+| `final2-gemini` | `eval_20261125T193301682245Z_834b3b2b` | 4,331,375.4 | 6 |
+| `final2-gemini-retry1` | `eval_20261125T203204987502Z_eae8ca49` | 3,437,722.6 | 31 |
+| `final2-rest-1` | `eval_20261125T205950322795Z_fbd2d5f3` | 839,070.9 | 1 (q001) |
+| `final2-rest-2` | `eval_20261125T211239670979Z_ca485ba5` | 750,707.3 | 1 (q003) |
+
+| Metric | Original baseline | n | Merged (39) | n |
+| --- | ---: | ---: | ---: | ---: |
+| recall@k | 0.9045 | 48 | 0.9231 | 39 |
+| mrr | 0.6431 | 48 | 0.6291 | 39 |
+| ndcg@k | 0.7026 | 48 | 0.6998 | 39 |
+| citation_precision | 0.7472 | 30 | 0.7344 | 32 |
+| citation_recall | 0.6146 | 48 | 0.6538 | 39 |
+| faithfulness | 0.6111 | 48 | 0.8333 | 39 |
+| answer_similarity | 0.3826 | 48 | 0.5710 | 39 |
+| semantic_similarity | n/a | 0 | 0.6798 | 39 |
+| answer_containment | n/a | 0 | 0.8249 | 39 |
+| numeric_agreement | n/a | 0 | 0.8387 | 31 |
+| abstention_accuracy | 0.7083 | 48 | 0.9231 | 39 |
+| answer_contains_expected | 0.5625 | 48 | 0.5385 | 39 |
+
+Pass rate by difficulty: easy 6/12 → **12/12**, medium 6/14 → **6/12**,
+hard 6/22 → **8/15**; total 18/48 → **26/39**. The denominators differ and the
+nine missing ids skew hard/medium, so these are **not** like-for-like totals.
+
+**Integrity.** `wrong_fact = 0` and `under_abstention = 0`. All 39 quoted spans
+are literal substrings of their cited chunks; support methods were `exact=39`,
+`fuzzy=1`, `none=1`, `containment=0`. Five passages / 15 fragments were redacted;
+no raw injected payload and no `[redacted:` marker appears in any final answer.
+The six abstained→answered flips versus the original baseline (q006, q007,
+q012, q019, q027, q039) are all grounded by substring quotes and consistent
+numbers.
+
+Case outcomes: **q030** abstained (`over_abstention`) — it still fails; the
+AES-256 gold chunk was outside top-6 and the model substituted a device-policy
+fact. **q042** abstained correctly and now passes; the refusal is a real
+abstention, not a cited "answer". **q045** has no eligible row after two rest
+passes, so its outcome is unknown.
+
+`answer_contains_expected` moved 0.5625 → 0.5385 (−0.024), a lexical artifact
+rather than a quality loss: `semantic_similarity 0.6798`, `answer_containment
+0.8249` and `numeric_agreement 0.8387` all indicate the expected facts are
+present despite different wording. The conditional rerank arm was not run:
+Step 2 never produced a single clean 48-case arm, and quota was exhausted.
+
+**Run lineage.** Original baseline (citable) → contaminated postfix (not
+citable) → pre-hardening held run (not citable) → two provider-503 full attempts
+(not citable individually) → two rest passes → merged 39-row set (citable rows,
+partial coverage). A complete clean 48-case baseline still requires a quota
+reset or a working paid/alternative provider.
 
