@@ -575,3 +575,22 @@ partial rerank result is presented as a comparison.
 integrity metrics regressed. This re-measurement must not be presented as an
 unqualified improvement.
 
+---
+
+## Operational note: final arm blocked by upstream quota (2026-11-25)
+
+A final uncontaminated 48-case arm could **not** be produced on 2026-11-25.
+Two full attempts both failed the `--fail-on-contamination` gate after sustained
+Gemini 503 "high demand" responses and 60 s timeouts; the second attempt also
+hit an HTTP 429 quota exhaustion late in the run, after which Gemini was cooled
+down and the remaining cases fell through to mock. No local token-bucket
+throttling occurred, and the configured OpenRouter/NVIDIA fallbacks had no
+usable model, so no real secondary provider rescued those cases. The conditional
+rerank arm was therefore not run.
+
+**No metrics from those two attempts are citable as model quality.** The last
+citable answer-quality baseline in this file remains the earlier recorded
+Gemini baseline and its documented lineage; the blocked attempts are retained
+only as gitignored `reports/` artifacts for operational diagnosis. A clean final
+measurement requires a quota reset or a working paid/alternative provider.
+
