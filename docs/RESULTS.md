@@ -1,8 +1,10 @@
 # Measured results (Stage 8)
 
-All numbers below were produced locally on 2026-11-24 with the project venv
-(Python 3.12.14), the committed 48-case golden set and the real chunker. No
-values are estimated. Raw machine-readable reports live in `reports/` (gitignored).
+The retrieval ablation and mock end-to-end numbers below were produced locally
+on 2026-11-24 with the project venv (Python 3.12.14), the committed 48-case
+golden set and the real chunker; the rerank and final merged sections report
+later 2026-11-25/26 measurements. No values are estimated. Raw machine-readable
+reports live in `reports/` (gitignored).
 
 Commands:
 
@@ -11,14 +13,14 @@ $env:PYTHONPATH='src'
 .\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend sentence_transformers
 .\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend hash
 .\.venv\Scripts\python.exe scripts/run_eval.py --provider mock --limit 48
+.\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend sentence_transformers --rerank
 ```
 
-`hybrid+rerank` was **not run** in either ablation (the default
-`NEXORA_ENABLE_RERANK=false`; `--rerank` was not passed). It is present in every
-report as a `skipped` row with the reason, not silently dropped. All metrics
-below are means over the 48 cases with a non-empty relevant set
-(`n_scored = 48` for every configuration); cases with an empty ground truth are
-excluded rather than scored zero.
+Reranking is measured: `--rerank` runs the cross-encoder study reported in
+[`docs/RESULTS_RERANK.md`](RESULTS_RERANK.md). All metrics below are means over
+the 48 cases with a non-empty relevant set (`n_scored = 48` for every
+configuration); cases with an empty ground truth are excluded rather than
+scored zero.
 
 ---
 
@@ -42,6 +44,25 @@ Corpus: 5 documents, 30 chunks, mean 72.43 tokens/chunk. Wall time 17.696 s
 (including first load of the local model and a full Chroma rebuild from SQLite);
 in-study time 1046.44 ms total, of which dense embedding/query 1021.71 ms,
 BM25 15.06 ms, RRF fusion 1.18 ms.
+
+## Reranking (real BGE embeddings)
+
+`--rerank` with the cached `cross-encoder/ms-marco-MiniLM-L-6-v2` was measured
+over the same 48 cases; full method, per-difficulty and window study are in
+[`docs/RESULTS_RERANK.md`](RESULTS_RERANK.md) (`reports/rerank_study_full.json`).
+
+| Configuration | recall@1 | recall@3 | recall@5 | recall@10 | MRR | nDCG@10 | n_scored |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| hybrid (RRF) | 0.5799 | 0.8472 | 0.9010 | 0.9792 | 0.7658 | 0.8214 | 48 |
+| **hybrid+rerank** | **0.6128** | 0.8333 | **0.9340** | **0.9896** | **0.8012** | **0.8368** | 48 |
+
+Deltas vs hybrid: recall@1 +0.0329, recall@3 **−0.0139**, recall@5 +0.0330,
+recall@10 +0.0104, MRR +0.0354, nDCG@10 +0.0154. The rerank stage cost
+31,257.99 ms over 48 queries (**651.2 ms/query**) in-study; controlled real-text
+windows measured ~0.5–1.5 s/query. Recall@3 dips, and two cases regress at
+recall@5 (q026 0.75 → 0.50, q043 1.0 → 0.0). The default stays
+`NEXORA_ENABLE_RERANK=false`; the quality-first recommendation is opt-in with
+`NEXORA_RERANK_TOP_N=20`.
 
 ## Hash fallback
 
@@ -152,51 +173,21 @@ plumbing stub: it emits extractive answers from retrieved text and makes no
 model judgements. These numbers validate the evaluation harness — trace
 persistence, metric extraction, aggregation, citation checks and the SQLite/JSON
 report trail — **not answer quality**. Do not quote the answer-similarity or
-verdict numbers as a model baseline. The answer-quality baseline must be
-produced by the user with their own free Gemini (or OpenRouter) API key:
-
-```powershell
-$env:PYTHONPATH='src'
-$env:NEXORA_GEMINI_API_KEY='<your free key>'
-.\.venv\Scripts\python.exe scripts/run_eval.py --provider gemini --limit 48 --name gemini-baseline
-```
-
-For OpenRouter, set `NEXORA_OPENROUTER_API_KEY` and use
-`--provider openrouter` instead. The ablation above is model-independent and
-does not require any key.
+verdict numbers as a model baseline. A real-provider answer-quality measurement
+now exists in the final section of [`docs/RESULTS_LLM.md`](RESULTS_LLM.md);
+the ablation above is model-independent and does not require any key.
 
 ---
 
-## Appendix: real-provider validation
+## Provider availability (2026-11-26)
 
-No real-provider key was present in this development environment. Credential
-name probe (names only — no values printed): `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
-`OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `OPENCODE_API_KEY` and the `NEXORA_`-prefixed
-equivalents were all **NO**; no `.env` file exists. No real provider call was
-therefore made and no answer-quality baseline is claimed here. The mock-provider
-run above validates **plumbing only** (trace persistence, metric extraction,
-aggregation and report persistence), not answer quality.
-
-Code-level check (no network, fake key used only in an inline command and never
-written to `.env` or any committed file): all four adapters import and construct
-from `Settings` with a placeholder key —
-`GeminiProvider`, `OpenRouterProvider`, `OpenCodeProvider`, `NvidiaProvider`
-(and `MockProvider`).
-
-A reviewer with a key should produce the real baseline with, from the repo root:
-
-```powershell
-$env:PYTHONPATH='src'
-$env:NEXORA_GEMINI_API_KEY='<your free key>'
-$env:NEXORA_EMBEDDING_BACKEND='sentence_transformers'   # real BGE; cached locally
-$env:NEXORA_DATA_DIR='<temp data dir>'
-.\.venv\Scripts\python.exe scripts/run_eval.py --provider gemini --limit 8 --name real-smoke-gemini
-```
-
-Equivalent for other providers: set `NEXORA_OPENROUTER_API_KEY`,
-`NEXORA_NVIDIA_API_KEY` or `NEXORA_OPENCODE_API_KEY` and pass
-`--provider openrouter|nvidia|opencode`. `scripts/run_eval.py` seeds the sample
-corpus into the temp data dir automatically when it is empty.
+Configured is not the same as usable. Gemini works with the default
+`gemini-3.1-flash-lite`; `gemini-3.5-flash-lite` is faster but exhausted the
+free-tier quota in an earlier run. OpenRouter has a key configured, but all
+three free slugs returned 404. NVIDIA has a key configured, but three models
+returned 410 (end of life, including the default since 2026-08-26). OpenCode
+has no key. The measured real-provider rows below come from Gemini only; full
+probe detail and the merged results are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
 
 ---
 
@@ -231,9 +222,11 @@ After `121a0dc`, `8b48021` and `75ba009`, the 48-case run
 new diagnostic metrics were added (semantic_similarity 0.6092,
 answer_containment 0.7481, numeric_agreement 0.8000, n=35) and are now shown
 in the CLI table. **Integrity regression:** `wrong_fact` 0→1 (q030) and
-`under_abstention` 0→1 (q042), so the rerank A/B was not run; provider mix was
-45 gemini / 3 mock after a 429 at case 46. Full taxonomy, per-flip citation
-audit and verdict are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
+`under_abstention` 0→1 (q042), so that rerank A/B was stopped at the time;
+a separate cross-encoder study was measured later in
+[`docs/RESULTS_RERANK.md`](RESULTS_RERANK.md). Provider mix was 45 gemini /
+3 mock after a 429 at case 46. Full taxonomy, per-flip citation audit and
+verdict are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
 
 ---
 

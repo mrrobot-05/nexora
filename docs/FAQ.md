@@ -91,9 +91,9 @@ calls, and measure recall/latency at each step; the RRF fusion itself is pure an
 semantic judgement, so a correct paraphrase with different vocabulary scores low. The
 48 cases come from five fictional documents generated for this project, and the only
 end-to-end run without a key uses the deterministic mock provider, which validates harness
-plumbing rather than answer quality. Abstention accuracy is 0.6458, dragged down by false
-abstentions (17 abstained, only 4 should). See `docs/EVALUATION.md` §5 and
-`docs/RESULTS.md`.
+plumbing rather than answer quality. In that mock run abstention accuracy is 0.6458,
+dragged down by false abstentions (17 abstained, only 4 should); the measured real-provider
+figures are in `docs/RESULTS_LLM.md`. See `docs/EVALUATION.md` §5 and `docs/RESULTS.md`.
 
 ### How do you handle a malicious PDF?
 
@@ -101,8 +101,10 @@ Extension, size (25 MB), filename and magic-byte checks happen at upload, before
 the loader then extracts text that is treated as untrusted data. The same injection scanner
 runs on the query and on retrieved passages, normalizing zero-width/bidi characters and
 common homoglyphs before matching patterns for overrides, role hijacks, exfiltration, tool
-abuse and markup spoofing. Medium/high findings skip generation entirely and abstain;
-delimiter wrapping plus citation verification are the backstops. Two honest gaps: sniffing
+abuse and markup spoofing. Every matched span is redacted before any prompt; a
+medium/high finding in the query blocks it before grading, while passage findings
+are redacted rather than abortive. A marker copied into an answer triggers one
+repair, then abstention. Two honest gaps: sniffing
 reads only the first 4 KB, and there is no OCR, so image-only payloads are not parsed. See
 `docs/VALIDATION.md` and `src/nexora/validation/injection.py`.
 
@@ -116,11 +118,12 @@ See ADR-005 in `docs/DECISIONS.md` and `docs/RETRIEVAL.md`.
 
 ### What would you do with a paid budget?
 
-First, a real answer-quality baseline across all four providers with a judge or human-labeled
-relevance, instead of the lexical proxy. Then a properly benchmarked hosted reranker or
-cross-encoder enabled by default, OCR for scanned documents, and authentication plus tenant
-isolation before any multi-user deployment. These are options, not commitments; none is
-implemented or measured in v1. See `docs/RESULTS.md` and the limitations in `README.md`.
+A real Gemini answer-quality measurement now exists on 41/48 rows (see `docs/RESULTS_LLM.md`),
+and the cross-encoder has been measured on CPU (`docs/RESULTS_RERANK.md`), so neither is an
+unmeasured idea. With a paid budget, the next step would be a judge- or human-labeled
+relevance baseline across more providers to replace the lexical proxy, plus OCR for scanned
+documents and authentication with tenant isolation before any multi-user deployment. These
+are options, not commitments. See `docs/RESULTS.md` and the limitations in `README.md`.
 
 ### How is this different from a naive RAG demo?
 
@@ -144,7 +147,9 @@ ADR-001 and `docs/UI.md`.
 
 It means the system prefers a refusal over an unverified answer: no retrieved evidence, an
 unresolvable citation marker, a quote-match ratio below 0.50, an unsupported-claim ratio
-above 0.30, or a medium/high injection finding all route to the `abstain` node. If both
+above 0.30, a medium/high injection finding in the query, or a screening marker still
+present after one repair all route to the `abstain` node. Passage findings are redacted,
+not abortive. If both
 retrieval legs fail, the retriever raises rather than inventing chunks; a chunk whose
 metadata cannot be hydrated from SQLite is dropped. The abstention response has a fixed
 message, empty citations and `confidence = 0.0`. See `docs/WORKFLOW.md` §6 and
