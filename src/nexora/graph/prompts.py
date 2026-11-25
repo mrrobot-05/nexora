@@ -102,7 +102,7 @@ SYSTEM_REPAIR = (
 
 def _clean_field(value: str) -> str:
     """Single-line, delimiter-safe rendering of a provenance field."""
-    return " ".join(sanitize_document_text(str(value))[0].split())
+    return " ".join(sanitize_document_text(str(value), scan_for_findings=False)[0].split())
 
 
 def _lead_excerpt(text: str, filename: str = "") -> str:
@@ -152,7 +152,7 @@ def render_context(
     kept: list[RetrievedChunk] = []
     used = 0
     for passage in passages:
-        clean_text, _ = sanitize_document_text(passage.text)
+        clean_text, _ = sanitize_document_text(passage.text, scan_for_findings=False)
         wrapped = wrap_untrusted(
             clean_text,
             doc_id=passage.doc_id,
@@ -200,7 +200,9 @@ def _compact_listing(passages: list[RetrievedChunk]) -> str:
 
     lines: list[str] = []
     for index, passage in enumerate(passages, start=1):
-        text = " ".join(sanitize_document_text(passage.text)[0].split())[:400]
+        text = " ".join(sanitize_document_text(passage.text, scan_for_findings=False)[0].split())[
+            :400
+        ]
         lines.append(
             f"[{index}] chunk_id={passage.chunk_id} file={_clean_field(passage.filename)} "
             f"section={_clean_field(passage.section) if passage.section else '-'}: {text}"
@@ -244,7 +246,7 @@ def build_rewrite_prompt(query: str, weak_passages: list[RetrievedChunk]) -> lis
     hints = "\n".join(
         f"- {_clean_field(passage.filename)} / "
         f"{_clean_field(passage.section) if passage.section else '-'}: "
-        + " ".join(sanitize_document_text(passage.text)[0].split())[:240]
+        + " ".join(sanitize_document_text(passage.text, scan_for_findings=False)[0].split())[:240]
         for passage in weak_passages[:3]
     )
     user = (

@@ -55,6 +55,13 @@ NODE_NAMES = (
 )
 
 
+def route_after_parse(state: GraphState) -> str:
+    """Block an injected query before retrieval or any grading prompt is built."""
+    if state.get("query_blocked") or state.get("error"):
+        return "abstain"
+    return "retrieve"
+
+
 def route_after_grade(state: GraphState) -> str:
     """Route the retrieval/rewrite cycle and the no-evidence exit."""
     if state.get("error"):
@@ -142,7 +149,11 @@ def build_workflow(nodes: GraphNodes, settings: Settings) -> Any:
         workflow.add_node(name, getattr(nodes, name))
 
     workflow.add_edge(START, "parse_query")
-    workflow.add_edge("parse_query", "retrieve")
+    workflow.add_conditional_edges(
+        "parse_query",
+        route_after_parse,
+        {"retrieve": "retrieve", "abstain": "abstain"},
+    )
     workflow.add_edge("retrieve", "screen_passages")
     workflow.add_edge("screen_passages", "grade")
     workflow.add_conditional_edges(
@@ -358,5 +369,6 @@ __all__ = [
     "build_workflow",
     "reset_graph_cache",
     "route_after_grade",
+    "route_after_parse",
     "route_after_validation",
 ]

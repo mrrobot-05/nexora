@@ -38,8 +38,10 @@ from nexora.models import (
 from nexora.observability.tracing import timed_node
 from nexora.validation.citations import ABSTENTION_MESSAGE, validate_answer
 from nexora.validation.injection import (
+    FAIL_CLOSED_FINDINGS,
     is_suspicious,
     redact_findings,
+    reported_findings,
     scan,
     strip_redaction_markers,
 )
@@ -333,23 +335,33 @@ class GraphNodes:
 
         findings = scan(normalized)
         suspicious = is_suspicious(findings, "medium")
+        # Redact the query at parse time. Every downstream prompt (retrieval,
+        # grade, rewrite, answer, repair) reads this redacted query; only the
+        # original request retained in state keeps the raw text for tracing.
+        redacted_query, _ = redact_findings(normalized, findings)
         self._metric("query_injection_findings", len(findings))
         self._metric("query_injection_detected", suspicious)
+        self._metric("query_findings_reported", len(reported_findings(findings)))
         validation: ValidationResult | None = None
         if suspicious:
             validation = ValidationResult(
                 passed=False,
                 injection_detected=True,
-                reasons=["prompt injection detected in the user query"],
+                reasons=["the user query was blocked because it contained a prompt injection"],
             )
         result: dict[str, Any] = {
-            "query": normalized,
+            "query": redacted_query,
+            "query_blocked": suspicious,
             "doc_ids": list(request.doc_ids) if request.doc_ids is not None else None,
             "trace_id": trace_id,
             "rewritten_queries": [],
             "retrieval_loops": 0,
             "repair_loops": 0,
-            "error": "prompt injection detected in the user query" if suspicious else None,
+            "error": (
+                "the user query was blocked because it contained a prompt injection"
+                if suspicious
+                else None
+            ),
             "should_rewrite": False,
             "should_repair": False,
             "abstain": False,
@@ -391,16 +403,36 @@ class GraphNodes:
             "retrieval_loops": loops,
         }
 
-    async def _screen_passages(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Redact every retrieved passage before it can reach any prompt.
+    @staticmethod
+    def _screen_field(value: str | None, fallback: str) -> str:
+        """Redact one provenance field; a marker-only value becomes a fixed label.
 
-        This is the single screening point of the graph: ``grade``, ``rewrite``
-        and ``build_context`` all read the rewritten passages from state. Each
-        matched span -- high *or* low severity, quoted, fenced or bare -- is
-        replaced with a stable marker. Only passages left with fewer than
-        :data:`MIN_USABLE_CHARS` characters of non-marker text are dropped;
-        their loss is recorded in ``quarantined`` and, when nothing survives,
-        in the error that drives terminal abstention.
+        This is applied centrally in :meth:`_screen_passages`, so no prompt
+        builder can emit raw metadata even if it renders a new field later.
+        """
+        if not value:
+            return fallback
+        findings = scan(value)
+        if not findings:
+            return value
+        # A metadata field with any finding is replaced by a fixed-vocabulary
+        # label. Emitting "[redacted: ...] and ..." as a filename/section would
+        # still leak the marker's surrounding text into four prompt builders.
+        return fallback
+
+    async def _screen_passages(self, state: dict[str, Any]) -> dict[str, Any]:
+        """Redact passage text **and** metadata before any prompt is rendered.
+
+        This is the single screening point of the graph: ``grade``, ``rewrite``,
+        ``build_context`` and ``repair`` all read the rewritten passages from
+        state. Every matched span -- high or low severity, quoted, fenced or
+        bare, in body text, ``section``, ``doc_id`` or ``filename`` -- is replaced
+        with a stable marker. Passages are dropped (fail closed) when redaction
+        leaves fewer than :data:`MIN_USABLE_CHARS` characters of usable text, or
+        when they exceed :data:`FAIL_CLOSED_FINDINGS` matches; their loss is
+        recorded in ``quarantined`` and, when nothing survives, in the error that
+        drives terminal abstention. Diagnostic ``findings`` are capped at
+        :data:`MAX_FINDINGS`; redaction itself never is.
         """
         passages = state.get("retrieved", []) or []
         screened: list[RetrievedChunk] = []
@@ -409,29 +441,67 @@ class GraphNodes:
         all_redactions: list[dict[str, Any]] = []
         for passage in passages:
             findings = scan(passage.text)
+            metadata_findings = [
+                finding
+                for value in (passage.chunk_id, passage.doc_id, passage.filename, passage.section)
+                for finding in scan(value or "")
+            ]
+            # chunk_id must stay resolvable for citations, so a poisoned id
+            # cannot be rewritten -- drop the passage instead.
+            poisoned_id = bool(scan(passage.chunk_id))
+            reasons_for_drop: str | None = None
+            if poisoned_id:
+                reasons_for_drop = "chunk_id contained instruction text (fail closed)"
+            elif len(findings) + len(metadata_findings) > FAIL_CLOSED_FINDINGS:
+                reasons_for_drop = (
+                    f"more than {FAIL_CLOSED_FINDINGS} findings; passage dropped (fail closed)"
+                )
+
             redacted, _ = redact_findings(passage.text, findings)
             usable = strip_redaction_markers(redacted)
-            finding_rows = [asdict(finding) for finding in findings]
-            all_findings.extend(finding_rows)
-            if findings:
+            if reasons_for_drop is None and len(usable.strip()) < MIN_USABLE_CHARS:
+                reasons_for_drop = (
+                    f"redacted passage had fewer than {MIN_USABLE_CHARS} characters of usable text"
+                )
+
+            all_findings.extend(
+                asdict(finding) for finding in reported_findings(findings + metadata_findings)
+            )
+            if findings or metadata_findings:
                 all_redactions.append(
                     {
                         "chunk_id": passage.chunk_id,
-                        "count": len(findings),
-                        "categories": sorted({str(finding.category) for finding in findings}),
+                        "count": len(findings) + len(metadata_findings),
+                        "categories": sorted(
+                            {str(finding.category) for finding in findings + metadata_findings}
+                        ),
                     }
                 )
-            if len(usable.strip()) < MIN_USABLE_CHARS:
+            if reasons_for_drop is not None:
                 quarantined.append(
                     {
                         "chunk_id": passage.chunk_id,
-                        "categories": sorted({str(f.category) for f in findings}),
-                        "reason": "redacted passage had fewer than "
-                        f"{MIN_USABLE_CHARS} characters of usable text",
+                        "categories": sorted(
+                            {str(f.category) for f in findings + metadata_findings}
+                        ),
+                        "reason": reasons_for_drop,
                     }
                 )
                 continue
-            screened.append(passage.model_copy(update={"text": redacted}))
+            screened.append(
+                passage.model_copy(
+                    update={
+                        "text": redacted,
+                        "doc_id": self._screen_field(passage.doc_id, "redacted-id"),
+                        "filename": self._screen_field(passage.filename, "redacted-file"),
+                        "section": (
+                            self._screen_field(passage.section, "redacted-section")
+                            if passage.section
+                            else None
+                        ),
+                    }
+                )
+            )
 
         detected = bool(all_redactions)
         reasons: list[str] = []

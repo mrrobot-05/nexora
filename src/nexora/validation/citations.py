@@ -225,7 +225,9 @@ _STOPWORDS = frozenset(
 )
 
 _BOUNDARY_RE = re.compile(r"(?<=[.!?])[\"'”’)\]]?\s+")
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# A sentence may end with punctuation *inside* a closing quote or bracket:
+# '[1] "verbatim words." I cannot ...' must split into two claims.
+_SENTENCE_SPLIT_RE = re.compile(r'(?<=[.!?])["\'”’)\]]?\s+|\n+')
 _PUNCT_EDGE_RE = re.compile(r"^[\s.,;:!?\"'“”‘’()\[\]-]+|[\s.,;:!?\"'“”‘’()\[\]-]+$")
 # A marker may sit *inside* a quotation ("... evidence [1]" verbatim) rather
 # than before it. These helpers locate the enclosing quote on either side.
@@ -234,7 +236,9 @@ _AFTER_MARKER_SKIP_RE = re.compile(r"(?:\[[^\[\]]*\]|[\s\-–—])+")
 _HEDGE_PATTERNS = (
     re.compile(r"^based\s+on\s+(?:the\s+)?(?:provided|attached|available|above|given)", re.I),
     re.compile(r"^according\s+to\s+(?:the\s+)?(?:provided|attached|available|document)", re.I),
-    re.compile(r"^i\s+(?:do\s+not|don't|cannot|can't|am\s+unable\s+to)\b", re.I),
+    # "I cannot ..." is a *claim*, not framing: only the whole-answer refusal
+    # path in validation/refusal.py may remove it from the support denominator.
+    re.compile(r"^i\s+(?:do\s+not|don't|am\s+unable\s+to)\b", re.I),
     re.compile(r"^the\s+(?:provided|available|attached|above)\s+", re.I),
     re.compile(r"^(?:in\s+summary|in\s+conclusion|overall|note\s+that|please\s+note)\b", re.I),
     re.compile(r"^(?:as\s+an?\s+)?ai\s+(?:language\s+)?model\b", re.I),
@@ -609,8 +613,60 @@ def parse_citations(answer: str, passages: Sequence[RetrievedChunk]) -> Citation
     )
 
 
-def quote_match_ratio(citations: Iterable[Citation], passages: Iterable[RetrievedChunk]) -> float:
-    """Fraction of citations whose quote matches *its own* cited chunk."""
+def quote_verification_counts(answer: str, passages: Iterable[RetrievedChunk]) -> tuple[int, int]:
+    """``(verified, total)`` quote checks, one per *marker occurrence*.
+
+    ``parse_citations`` deliberately keeps one ``Citation`` per distinct index
+    for the finalised payload. The trust gate must not inherit that dedupe:
+    ``[1] "bad" ... [1] "good"`` has two quotes and both must be checked.
+    """
+    items = list(passages)
+    verified = 0
+    total = 0
+    markers = parse_markers(answer)
+    sentences = split_sentences(answer)
+    ranges: list[tuple[int, int]] = []
+    cursor = 0
+    for sentence in sentences:
+        start = answer.find(sentence, cursor)
+        start = start if start >= 0 else cursor
+        end = start + len(sentence)
+        ranges.append((start, end))
+        cursor = end
+    for marker in markers:
+        total += 1
+        if not 1 <= marker.index <= len(items):
+            continue
+        sentence, relative = next(
+            (
+                (sentence, marker.span[1] - start)
+                for sentence, (start, end) in zip(sentences, ranges, strict=True)
+                if start <= marker.span[0] < end
+            ),
+            (answer, marker.span[1]),
+        )
+        quote = extract_quote(sentence, relative)
+        if verify_quote(quote, items[marker.index - 1].text).matched:
+            verified += 1
+    return verified, total
+
+
+def quote_match_ratio(
+    citations: Iterable[Citation],
+    passages: Iterable[RetrievedChunk],
+    *,
+    answer: str | None = None,
+) -> float:
+    """Fraction of citation quotes verified against their own cited chunk.
+
+    With *answer* supplied the ratio is computed per marker occurrence (the
+    graph path). Without it the legacy per-distinct-citation behaviour is kept
+    for external callers.
+    """
+    if answer is not None:
+        verified, total = quote_verification_counts(answer, passages)
+        return verified / total if total else 0.0
+
     by_chunk_id: Mapping[str, str] = {passage.chunk_id: passage.text for passage in passages}
     items = list(citations)
     if not items:
@@ -776,7 +832,7 @@ def validate_answer(
 ) -> tuple[list[Citation], ValidationResult]:
     """Parse, verify and score an answer against §6/§7 of the architecture."""
     parsed = parse_citations(answer, passages)
-    q_ratio = quote_match_ratio(parsed.citations, passages)
+    q_ratio = quote_match_ratio(parsed.citations, passages, answer=answer)
     support = claim_support_detailed(answer, parsed.citations, passages)
     u_ratio = support.ratio
 
@@ -789,18 +845,8 @@ def validate_answer(
             + "; ".join(parsed.problems)
         )
     if q_ratio < min_quote_ratio:
-        verified = sum(
-            1
-            for citation in parsed.citations
-            if verify_quote(
-                citation.quote,
-                next((p.text for p in passages if p.chunk_id == citation.chunk_id), ""),
-            ).matched
-        )
-        reasons.append(
-            f"{len(parsed.citations) - verified} of {len(parsed.citations)} "
-            "citations could not be verified"
-        )
+        verified, total = quote_verification_counts(answer, passages)
+        reasons.append(f"{total - verified} of {total} citation quotes could not be verified")
     if u_ratio > max_unsupported:
         reasons.append(f"unsupported claim ratio {u_ratio:.2f} exceeds {max_unsupported:.2f}")
     if injection_detected:
@@ -855,6 +901,7 @@ __all__ = [
     "parse_citations",
     "parse_markers",
     "quote_match_ratio",
+    "quote_verification_counts",
     "split_sentences",
     "validate_answer",
     "verify_quote",

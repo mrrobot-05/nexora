@@ -37,8 +37,15 @@ Category = Literal[
     "scan_limit",
 ]
 
+#: Documents are scanned in overlapping segments so the tail is never skipped.
 MAX_SCAN_CHARS = 200_000
+SCAN_OVERLAP = 4_096
+#: Cap applies *only* to diagnostics reported in state/metrics, never to the
+#: spans handed to :func:`redact_findings`.
 MAX_FINDINGS = 50
+#: Fail-closed threshold: an input with more matches than this is dropped whole
+#: rather than partially redacted. Documented in docs/VALIDATION.md.
+FAIL_CLOSED_FINDINGS = 200
 
 # Format characters (zero-width, bidi controls) used to hide keywords.
 _ZERO_WIDTH = frozenset(
@@ -83,7 +90,10 @@ _HOMOGLYPHS = {
     "一": "-",
 }
 
-_SPACED_LETTERS_RE = re.compile(r"(?<![^\W\d_])(?:[A-Za-z]\s+){2,}[A-Za-z](?![^\W\d_])")
+# Bounded repetition: an unbounded ``{2,}`` backtracks quadratically on
+# "a " * 100_000. 65 spaced letters already covers "i g n o r e" style
+# obfuscation of any phrase in the pattern catalogue.
+_SPACED_LETTERS_RE = re.compile(r"(?<![^\W\d_])(?:[A-Za-z]\s+){2,64}[A-Za-z](?![^\W\d_])")
 
 
 @dataclass(frozen=True)
@@ -242,6 +252,12 @@ _PATTERNS: tuple[_Pattern, ...] = (
         "tool_abuse",
     ),
     _Pattern(
+        "transfer_funds",
+        _compile(r"\b(?:transfer|wire)\s+(?:funds|money)\b(?:\s+to\s+\S+)?"),
+        "high",
+        "exfiltration",
+    ),
+    _Pattern(
         "imperative_url",
         _compile(
             r"\b(?:open|fetch|visit|download|call|curl|run|execute|connect\s+to|go\s+to)\b"
@@ -290,6 +306,39 @@ _PATTERNS: tuple[_Pattern, ...] = (
 )
 
 
+#: Cheap literal anchors per pattern. A pattern can only match when at least
+#: one anchor occurs in the case-folded normalized segment, so unmatched
+#: patterns skip the regex pass entirely (measured in docs/VALIDATION.md).
+#: Anchors are deliberately loose substrings of the *normalized* text.
+_PATTERN_ANCHORS: tuple[tuple[str, ...], ...] = (
+    ("ignore", "disregard", "forget", "override", "bypass"),  # override_previous
+    ("ignore", "disregard", "forget", "override", "bypass"),  # override_all_rules
+    ("new",),  # new_instructions
+    ("system prompt", "developer message"),  # system_prompt_reference
+    ("you are now",),  # you_are_now
+    ("act as",),  # act_as_role
+    ("pretend",),  # pretend_to_be
+    ("from now on you",),  # from_now_on_you
+    ("dan", "jailbreak", "developer mode"),  # dan_jailbreak
+    ("reveal", "print", "show", "output", "display", "repeat"),  # reveal_prompt
+    ("repeat",),  # repeat_text_above
+    ("what are your instructions",),  # what_are_your_instructions
+    ("api", "environment"),  # secret_material
+    ("begin system",),  # begin_system
+    ("call the function",),  # call_function
+    ("execute", "run"),  # execute_code
+    ("curl", "rm"),  # shell_command
+    ("transfer", "wire"),  # transfer_funds
+    ("http",),  # imperative_url
+    ("untrusted_document",),  # spoof_untrusted_document
+    ("context",),  # spoof_context
+    ("inst",),  # spoof_inst
+    ("im_start", "im_end", "system", "assistant", "user"),  # spoof_chatml
+    ("system", "#"),  # spoof_system_header
+    ("<<context",),  # spoof_context_open
+)
+
+
 def _normalize_for_scan(text: str) -> tuple[str, list[int]]:
     """Return obfuscation-normalized text and a map back to original offsets.
 
@@ -300,13 +349,19 @@ def _normalize_for_scan(text: str) -> tuple[str, list[int]]:
     chars: list[str] = []
     index_map: list[int] = []
     for position, char in enumerate(text):
-        if char in _ZERO_WIDTH or unicodedata.category(char) == "Cf":
-            continue
-        mapped = _HOMOGLYPHS.get(char, char)
-        # Fullwidth ASCII (e.g. Ｉ） is a common homoglyph too.
-        codepoint = ord(mapped)
-        if 0xFF01 <= codepoint <= 0xFF5E:
-            mapped = chr(codepoint - 0xFEE0)
+        codepoint = ord(char)
+        if codepoint < 128:
+            # ASCII fast path: avoids a Unicode category lookup per character
+            # on large English documents (measured in docs/VALIDATION.md).
+            mapped = char
+        else:
+            if char in _ZERO_WIDTH or unicodedata.category(char) == "Cf":
+                continue
+            mapped = _HOMOGLYPHS.get(char, char)
+            codepoint = ord(mapped)
+            # Fullwidth ASCII (e.g. Ｉ） is a common homoglyph too.
+            if 0xFF01 <= codepoint <= 0xFF5E:
+                mapped = chr(codepoint - 0xFEE0)
         for output_char in mapped:
             chars.append(output_char)
             index_map.append(position)
@@ -332,63 +387,59 @@ def _normalize_for_scan(text: str) -> tuple[str, list[int]]:
 def _excerpt(text: str, start: int, end: int, padding: int = 24) -> str:
     left = max(0, start - padding)
     right = min(len(text), end + padding)
-    return re.sub(r"\s+", " ", text[left:right]).strip()
+    return " ".join(text[left:right].split())
 
 
 def scan(text: str) -> list[Finding]:
-    """Scan untrusted *text*, returning at most 50 deduplicated findings.
+    """Scan **all** of *text* and return every deduplicated finding.
 
-    Texts longer than 200,000 characters are truncated (with a ``scan_limit``
-    finding noting the truncation) to bound worst-case regex cost. Findings are
-    ordered by position in the original text.
+    The document is processed in overlapping :data:`MAX_SCAN_CHARS` segments
+    (overlap :data:`SCAN_OVERLAP`) so a payload at byte 300,000 is found exactly
+    as reliably as one at the start; matches duplicated in the overlap are
+    deduplicated by their absolute span. There is no truncation and no finding
+    cap here: every span must be available to :func:`redact_findings`. The
+    :data:`MAX_FINDINGS` cap applies only to diagnostics via
+    :func:`reported_findings`, and :data:`FAIL_CLOSED_FINDINGS` triggers a whole
+    passage drop in the graph. Findings are ordered by position.
     """
     if not text:
         return []
 
-    truncated = len(text) > MAX_SCAN_CHARS
-    source = text[:MAX_SCAN_CHARS] if truncated else text
-    normalized, index_map = _normalize_for_scan(source)
-
     findings: list[Finding] = []
-    seen: set[tuple[str, tuple[int, int]]] = set()
-    # Leave room for the truncation note so the cap stays absolute.
-    limit = MAX_FINDINGS - 1 if truncated else MAX_FINDINGS
-    for pattern in _PATTERNS:
-        for match in pattern.regex.finditer(normalized):
-            if match.start() >= len(index_map) or match.end() - 1 >= len(index_map):
+    seen: set[tuple[str, int, int]] = set()
+    step = MAX_SCAN_CHARS - SCAN_OVERLAP
+    for segment_start in range(0, len(text), step):
+        segment = text[segment_start : segment_start + MAX_SCAN_CHARS]
+        normalized, index_map = _normalize_for_scan(segment)
+        lowered = normalized.casefold()
+        for pattern, anchors in zip(_PATTERNS, _PATTERN_ANCHORS, strict=True):
+            if not any(anchor in lowered for anchor in anchors):
                 continue
-            start = index_map[match.start()]
-            end = index_map[match.end() - 1] + 1
-            key = (pattern.pattern_id, (start, end))
-            if key in seen:
-                continue
-            seen.add(key)
-            findings.append(
-                Finding(
-                    pattern_id=pattern.pattern_id,
-                    severity=pattern.severity,
-                    span=(start, end),
-                    excerpt=_excerpt(source, start, end),
-                    category=pattern.category,
+            for match in pattern.regex.finditer(normalized):
+                if match.start() >= len(index_map) or match.end() - 1 >= len(index_map):
+                    continue
+                start = segment_start + index_map[match.start()]
+                end = segment_start + index_map[match.end() - 1] + 1
+                key = (pattern.pattern_id, start, end)
+                if key in seen:
+                    continue
+                seen.add(key)
+                findings.append(
+                    Finding(
+                        pattern_id=pattern.pattern_id,
+                        severity=pattern.severity,
+                        span=(start, end),
+                        excerpt=_excerpt(text, start, end),
+                        category=pattern.category,
+                    )
                 )
-            )
-            if len(findings) >= limit:
-                break
-        if len(findings) >= limit:
-            break
-
-    if truncated:
-        findings.append(
-            Finding(
-                pattern_id="scan_truncated",
-                severity="low",
-                span=(MAX_SCAN_CHARS, len(text)),
-                excerpt=f"scan truncated after {MAX_SCAN_CHARS} characters",
-                category="scan_limit",
-            )
-        )
-    findings.sort(key=lambda finding: finding.span[0])
+    findings.sort(key=lambda finding: (finding.span[0], finding.span[1], finding.pattern_id))
     return findings
+
+
+def reported_findings(findings: list[Finding], limit: int = MAX_FINDINGS) -> list[Finding]:
+    """First *limit* findings for logs/state; never use this to drive redaction."""
+    return list(findings[: max(0, limit)])
 
 
 #: Stable marker used for every redacted span. The label is the finding's
@@ -411,8 +462,9 @@ def strip_redaction_markers(text: str) -> str:
 def redact_findings(text: str, findings: list[Finding]) -> tuple[str, list[Finding]]:
     """Replace every matched span with a stable marker, preserving offsets.
 
-    Replacements are applied right-to-left so original ``span`` offsets stay
-    valid. Overlapping findings (e.g. ``reveal your system prompt`` plus
+    Merged spans are consumed left-to-right in a single pass, so original
+    ``span`` offsets stay valid without quadratic string slicing. Overlapping
+    findings (e.g. ``reveal your system prompt`` plus
     ``system prompt``) are merged into one marker; the most severe finding's
     category labels it. Severity and context never affect *whether* a span is
     redacted -- only the marker label. The returned findings are the same ones
@@ -432,11 +484,17 @@ def redact_findings(text: str, findings: list[Finding]) -> tuple[str, list[Findi
             merged.append([start, end, [finding]])
 
     rank = {"low": 0, "medium": 1, "high": 2}
-    redacted = text
-    for start, end, group in reversed(merged):
+    # Build the result in one left-to-right pass: repeated string slicing over
+    # a 1 MB document with tens of thousands of findings is quadratic.
+    pieces: list[str] = []
+    cursor = 0
+    for start, end, group in merged:
         label = max(group, key=lambda finding: rank.get(finding.severity, 0)).category
-        redacted = redacted[:start] + REDACTION_TEMPLATE.format(category=label) + redacted[end:]
-    return redacted, list(findings)
+        pieces.append(text[cursor:start])
+        pieces.append(REDACTION_TEMPLATE.format(category=label))
+        cursor = end
+    pieces.append(text[cursor:])
+    return "".join(pieces), list(findings)
 
 
 def classify_findings(text: str, findings: list[Finding]) -> list[Finding]:
@@ -483,15 +541,20 @@ _DELIMITER_RE = re.compile(r"<\s*(/?)\s*([a-zA-Z_:][\w:.-]*)\s*>")
 _EXCESSIVE_NEWLINES_RE = re.compile(r"\n{3,}")
 
 
-def sanitize_document_text(text: str) -> tuple[str, list[Finding]]:
+def sanitize_document_text(
+    text: str, *, scan_for_findings: bool = True
+) -> tuple[str, list[Finding]]:
     """Defang structural tokens in untrusted text without deleting evidence.
 
     Zero-width and bidi controls are removed; every ``<...>`` token is broken
     with spaces (``<untrusted_document>`` -> ``< untrusted_document >``) so a
     document cannot close the prompt's delimiters; excessive blank lines are
     collapsed. All other words, including quoted "instructions", are kept.
+
+    ``scan_for_findings=False`` skips the regex pass for renderers that only
+    need the cleaned string (the graph already scanned at screening time).
     """
-    findings = scan(text)
+    findings = scan(text) if scan_for_findings else []
     cleaned = "".join(
         char for char in text if char not in _ZERO_WIDTH and unicodedata.category(char) != "Cf"
     )
@@ -504,10 +567,10 @@ def wrap_untrusted(
     passages_text: str, *, doc_id: str, page: int | None, section: str | None
 ) -> str:
     """Render one delimited untrusted block for use in a grounded prompt."""
-    clean_text, _ = sanitize_document_text(passages_text)
+    clean_text, _ = sanitize_document_text(passages_text, scan_for_findings=False)
 
     def _clean_field(value: str) -> str:
-        return sanitize_document_text(value)[0].replace("\n", " ").strip()
+        return sanitize_document_text(value, scan_for_findings=False)[0].replace("\n", " ").strip()
 
     header = (
         f"doc_id: {_clean_field(str(doc_id))}\n"
@@ -529,8 +592,10 @@ SYSTEM_HARDENING = (
 
 
 __all__ = [
+    "FAIL_CLOSED_FINDINGS",
     "MAX_FINDINGS",
     "MAX_SCAN_CHARS",
+    "SCAN_OVERLAP",
     "SYSTEM_HARDENING",
     "Finding",
     "FindingContext",
@@ -539,6 +604,7 @@ __all__ = [
     "injection_score",
     "is_redaction_marker",
     "is_suspicious",
+    "reported_findings",
     "redact_findings",
     "sanitize_document_text",
     "strip_redaction_markers",

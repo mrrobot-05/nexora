@@ -160,7 +160,10 @@ class GraphState(TypedDict, total=False):
 
     Keys (all optional because nodes read/write partial state):
       request          QueryRequest — original validated request.
-      query            str — current query text; rewritten on retry.
+      query            str — current query text; redacted at parse time and
+                       rewritten on retry. The raw request is kept separately.
+      query_blocked    bool — high/medium injection in the user query; routes
+                       straight to abstain before retrieval or grading.
       rewritten_queries list[str] — history of rewrites for debugging.
       doc_ids          list[str] | None — optional document filter.
       trace_id         str — propagated into logging request_id contextvar.
@@ -196,6 +199,7 @@ class GraphState(TypedDict, total=False):
 
     request: QueryRequest
     query: str
+    query_blocked: bool
     rewritten_queries: list[str]
     doc_ids: list[str] | None
     trace_id: str

@@ -47,7 +47,7 @@ because `timed_node` otherwise replaces that mapping with its timing entry.
 
 | # | Node | Reads | Writes |
 | --- | --- | --- | --- |
-| 1 | `parse_query` | `request` | normalized `query`, `doc_ids`, `trace_id`, `rewritten_queries=[]`, `retrieval_loops=0`, `repair_loops=0`, `error`, `injection_detected`, `metrics` |
+| 1 | `parse_query` | `request` | normalized **redacted** `query`, `query_blocked`, `doc_ids`, `trace_id`, `rewritten_queries=[]`, `retrieval_loops=0`, `repair_loops=0`, `error`, `injection_detected`, `metrics` |
 | 2 | `retrieve` | `query`, `doc_ids`, `request.top_k`, `retrieval_loops` | `retrieved`, `dense_candidates`, `sparse_candidates`, `retrieval_loops+1`, retrieval timings in `metrics` |
 | 3 | `screen_passages` | `retrieved` | **redacted** `retrieved`, `quarantined`, `findings`, `redactions`, `injection_reasons`, `injection_detected`, `injection_mitigated`, optional `error` |
 | 4 | `grade` | `retrieved` (redacted), `query`, `retrieval_loops` | `relevance_scores`, `should_rewrite`, advisory `evidence_sufficient`, best/strong counts in `metrics` |
@@ -55,20 +55,28 @@ because `timed_node` otherwise replaces that mapping with its timing entry.
 | 6 | `build_context` | `retrieved` (redacted) | numbered `context`, **budget-filtered** `retrieved` (keeps citation numbering aligned), optional `error` |
 | 7 | `generate` | `query`, `context`, unmitigated injection/error | `draft_answer`, `provider`, `metrics["llm"]` (tokens, model, latency, cache) |
 | 8 | `validate_citations` | `draft_answer`, `retrieved`, injection flag | `parsed_citations`, `validation`, `should_repair`, verification ratios in `metrics` |
-| 9 | `repair` | `draft_answer`, `context`, `validation.reasons`, `repair_loops` | revised `draft_answer`, `repair_loops+1`, `metrics["repair_llm"]` |
+| 9 | `repair` | `query` (redacted), `draft_answer`, `context`, `validation.reasons`, `repair_loops` | revised `draft_answer`, `repair_loops+1`, `metrics["repair_llm"]` |
 | 10 | `abstain` | `validation`, `error`, `trace_id` | `abstain=True`, fixed `answer_payload` |
 | 11 | `finalize` | `draft_answer`, `parsed_citations`, `retrieved`, `validation`, `trace_id` | `answer_payload` with renumbered citations and confidence |
 
-The ordering is `retrieve → screen_passages → grade → rewrite → build_context →
-generate`: every passage that can reach a prompt is redacted first, so
-`grade` and `rewrite` never see raw high-severity text. The mitigation is
-**redaction**, not abstention: a detection alone keeps the run answerable.
+The ordering is `parse_query (redact query; block if high/medium) → retrieve →
+screen_passages → grade → rewrite → build_context → generate`: every query and
+passage that can reach a prompt is redacted first, so `grade`, `rewrite`,
+`generate` and `repair` never see matched instruction text. Screening covers
+passage text **and metadata** (`section`, `doc_id`, `filename`, with a poisoned
+`chunk_id` dropping the passage). The mitigation is **redaction**, not abstention:
+a detection alone keeps the run answerable; only a blocked query or unusable
+evidence abstains.
 
 Node implementation notes:
 
 * **parse_query** NFKC-normalizes, collapses whitespace and collapses repeated
   trailing `?` noise to one `?`; length must be 1..4000 or `ValidationError` is
-  raised.  It scans the *query itself* with `validation.injection.scan()`.
+  raised.  It scans the *query itself* with `validation.injection.scan()` and
+  redacts every match with `redact_findings`; all downstream prompts use the
+  redacted query. A high/medium finding sets `query_blocked` and routes straight
+  to `abstain` **before** `retrieve`/`grade`, with an honest "query was blocked"
+  error; a low-severity match is redacted and the query stays answerable.
 * **retrieve** calls `retriever.retrieve(query, top_k=..., doc_ids=...,
   return_candidates=True)` synchronously or asynchronously (both are supported).
   Failures set `error` and empty results; the graph does not crash.
@@ -77,15 +85,18 @@ Node implementation notes:
   filtered, and terms are borrowed only from passages scoring ≥ 0.30; otherwise
   a deterministic expansion (two longest distinctive terms from the best
   relevant chunk that are absent from the query) is used.  The node never fails.
-* **screen_passages** runs immediately after each retrieval. It scans every
-  passage, then `redact_findings` replaces **every** matched span (high and low
-  severity) with a stable `[redacted: category]` marker. Cue words, fences and
-  quotation marks are not trust signals and never change the decision. A passage
-  with fewer than 40 characters of non-marker text is dropped and recorded in
+* **screen_passages** runs immediately after each retrieval. It scans the whole
+  passage (segmented, no truncation or 50-finding cap) and `redact_findings`
+  replaces **every** matched span (high and low severity) with a stable
+  `[redacted: category]` marker. Metadata is screened centrally too: `section`,
+  `doc_id` and `filename` become fixed labels when they contain a finding, and a
+  poisoned `chunk_id` drops the passage. Cue words, fences and quotation marks
+  are not trust signals. A passage with fewer than 40 characters of non-marker
+  text, or more than 200 findings, is dropped and recorded in
   `state["quarantined"]`; if nothing survives, `error` is
   `"all retrieved passages were quarantined (prompt injection)"`.
-  `injection_detected` now means "detected and redacted". It is diagnostic:
-  reasons such as `"3 instruction fragments redacted"` are carried on
+  `injection_detected` means "detected and redacted". It is diagnostic: reasons
+  such as `"3 instruction fragments redacted"` are carried on
   `validation.reasons`, and surviving evidence is still answered.
 * **build_context** only renders and budget-filters the already-redacted
   passages. Numbering is assigned by `render_context` *after* screening, so `[n]`
@@ -129,6 +140,8 @@ Compiled edges (from `graph.get_graph().edges`):
 
 | From | Condition | Target |
 | --- | --- | --- |
+| `parse_query` | `query_blocked` or `error` set (query blocked) | `abstain` |
+| `parse_query` | otherwise | `retrieve` |
 | `grade` | `error` set (retrieval failed) | `abstain` |
 | `grade` | `should_rewrite` | `rewrite` |
 | `grade` | `evidence_sufficient` | `build_context` |
@@ -222,6 +235,7 @@ Any row forces the terminal `abstain` node:
 
 | Trigger | Detected by | `validation.reasons` example |
 | --- | --- | --- |
+| Blocked user query (high/medium finding) | `parse_query` / `route_after_parse` | `the user query was blocked because it contained a prompt injection` |
 | No retrieved chunks / all below floor | `grade`, `validate_answer` | `no retrieved chunks` |
 | `quote_match_ratio < 0.5` | `validate_answer` | `quote match ratio 0.33 is below 0.50` |
 | Unresolvable `[n]` | `parse_citations` | `citation marker [9] has no matching passage` |
