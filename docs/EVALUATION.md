@@ -373,15 +373,21 @@ never abort a run.
 
 ## 7. Contamination and quota
 
-Every report now carries three additive fields derived from the per-case records
-the runner already stores (the response's `degraded` flag and the `provider`
-recorded in its trace — no extra queries):
+Every report carries three additive fields derived from the per-case records the
+runner already stores (the `provider` recorded in the case's trace and the
+response's `degraded` flag — no extra queries):
 
 | Field | Meaning |
 | --- | --- |
-| `provider_mix` | Count of cases by the provider that actually answered (`unknown` when the trace has none) |
-| `contaminated` | `true` when a **real** requested provider had any case answered by `mock` or any degraded abstention; mock-only runs are never contaminated |
-| `contamination_reason` | `None`, or a semicolon-joined list naming the affected case ids, e.g. `1 case(s) answered by mock: q046; 2 degraded abstentions (provider outage/rate limit): q047, q048` |
+| `provider_mix` | Count of cases by the provider that actually **executed** the case (`unknown` when the trace has none) |
+| `contaminated` | `true` when a **real** requested provider had any case executed by `mock` — answer, abstention or degraded fallback — or any non-mock degraded abstention; mock-only runs are never contaminated |
+| `contamination_reason` | `None`, or a semicolon-joined list naming affected ids and their kind, e.g. `1 case(s) executed by mock: q047 (mock abstention); 2 degraded abstentions (provider outage/rate limit): q022, q048` |
+
+A mock abstention with `degraded=False` still contaminates a real-provider run:
+the verdict is based on **who executed the case**, not on whether the result was
+an answer or on the honesty flag. This was the q047 hole in the held
+pre-hardening run (`provider_mix {'gemini': 47, 'mock': 1}` but
+`contaminated=False` under the old rule).
 
 A contaminated run also gets a `CONTAMINATED RUN` entry in `warnings`; the human
 CLI prints a delimited banner above the table and the `--json` summary includes
@@ -399,3 +405,11 @@ error class, so **any** degraded case is eligible — deterministic failures suc
 as an invalid model or rejected key never enter the degraded state, so they are
 not retried. Each retried row carries `retry_attempts`; if the last attempt is
 still degraded the run remains contaminated.
+
+Retries create more traces than cases (48 cases may leave 55 traces), so trace
+and case must never be paired by position. Every per-case row now carries a
+`trace_id` field pointing at the **final attempt's** trace; earlier attempts stay
+on disk for audit. Analysis should resolve one trace per case by that id (or by
+query key), never by array index. The router also sets
+`response.raw['reason']` on degraded answers (`rate_limited_local` versus
+`all providers failed`); see `docs/LLM_PROVIDERS.md`.

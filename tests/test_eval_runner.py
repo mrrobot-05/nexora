@@ -139,15 +139,24 @@ def _degraded_response(index: int) -> QueryResponse:
 class ReplayGraph:
     """Returns canned responses in order per query; records call counts."""
 
-    def __init__(self, replies: dict[str, list[QueryResponse]]) -> None:
+    def __init__(
+        self,
+        replies: dict[str, list[QueryResponse]],
+        trace_ids: dict[str, list[str]] | None = None,
+    ) -> None:
         self.replies = replies
+        self.trace_ids = trace_ids or {}
         self.counts: Counter[str] = Counter()
 
     async def answer(self, request: Any) -> QueryResponse:
         index = self.counts[request.query]
         self.counts[request.query] += 1
         replies = self.replies[request.query]
-        return replies[min(index, len(replies) - 1)]
+        response = replies[min(index, len(replies) - 1)].model_copy(deep=True)
+        ids = self.trace_ids.get(request.query)
+        if ids:
+            response.trace_id = ids[min(index, len(ids) - 1)]
+        return response
 
 
 @pytest.mark.asyncio
@@ -362,6 +371,31 @@ async def test_mock_answered_case_contaminates_real_run(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_mock_abstention_without_degraded_flag_contaminates(tmp_path: Path) -> None:
+    """q047 pattern: mock executed the case but abstained and was not degraded."""
+    case = _case()
+    response = QueryResponse(
+        answer="I don't have enough reliable evidence in the provided documents to answer that.",
+        citations=[],
+        confidence=0.0,
+        abstained=True,
+        validation=ValidationResult(passed=False, reasons=["insufficient evidence"]),
+        trace_id="tr_mock_abstain",
+        degraded=False,
+    )
+    runner = EvaluationRunner(
+        FakeGraph({case.query: response}),
+        FakeRepo(_traces(response.trace_id, "mock")),
+        _settings(tmp_path, primary="gemini"),
+        reports_dir=tmp_path / "reports",
+    )
+    report = await runner.run([case])
+    assert report.contaminated is True
+    assert "q001 (mock abstention)" in (report.contamination_reason or "")
+    assert report.provider_mix == {"mock": 1}
+
+
+@pytest.mark.asyncio
 async def test_degraded_abstention_contaminates_real_run(tmp_path: Path) -> None:
     case = _case()
     response = _degraded_response(1)
@@ -444,6 +478,40 @@ async def test_retry_degraded_gives_up_after_n(tmp_path: Path) -> None:
     assert delays == [0.0, 0.0]
     assert report.per_item[0]["retry_attempts"] == 2
     assert report.contaminated is True  # still degraded, so still unusable
+
+
+@pytest.mark.asyncio
+async def test_retry_row_points_at_final_attempt_trace(tmp_path: Path) -> None:
+    case = _case()
+    bad, good = _degraded_response(1), _response(1)
+    graph = ReplayGraph(
+        {case.query: [bad, good]},
+        trace_ids={case.query: ["tr_first", "tr_final"]},
+    )
+    traces = {
+        "tr_first": {"provider": "mock", "graph_trace": {"retrieved_chunk_ids": ["a"]}},
+        "tr_final": {"provider": "gemini", "graph_trace": {"retrieved_chunk_ids": ["b"]}},
+    }
+
+    async def no_sleep(seconds: float) -> None:
+        return None
+
+    runner = EvaluationRunner(
+        graph,
+        FakeRepo(traces),
+        _settings(tmp_path, primary="gemini"),
+        reports_dir=tmp_path / "reports",
+        retry_degraded=1,
+        retry_delay_s=0.0,
+        sleep=no_sleep,
+    )
+    report = await runner.run([case])
+    row = report.per_item[0]
+    assert row["retry_attempts"] == 1
+    assert row["trace_id"] == "tr_final"
+    assert row["provider"] == "gemini"
+    assert row["retrieved_chunk_ids"] == ["b"]
+    assert report.contaminated is False
 
 
 @pytest.mark.slow

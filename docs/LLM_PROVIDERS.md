@@ -50,6 +50,15 @@ back to `mock`.
    never returns a 500 because of an LLM outage.** `router.health()` and
    `router.stats()` expose cooldowns, health and counters.
 
+`degraded=True` means **a real provider was requested but `mock` produced the
+result** — whether from an upstream outage, a cooldown, or the router's own
+token-bucket throttle. A mock-only chain is never degraded. The machine-readable
+cause is in `response.raw["reason"]`: `rate_limited_local` when the local
+bucket skipped the real provider (no upstream error), and `all providers failed`
+when a real provider failed or was skipped after an outage. The two are reported
+separately so a quota/throughput decision is not confused with an outage. A
+cached mock response served to a real-provider chain is also marked degraded.
+
 `router.complete_json()` asks for `response_format="json"`, strips ```json fences,
 parses the object, and makes exactly one repair attempt with the parse error
 appended before raising `ProviderResponseError`.

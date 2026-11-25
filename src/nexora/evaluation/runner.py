@@ -105,31 +105,29 @@ def _provider_for_case(response: Any, traces: Sequence[Mapping[str, Any]]) -> st
 def contamination_verdict(
     rows: Sequence[Mapping[str, Any]], requested_provider: str | None
 ) -> tuple[dict[str, int], bool, str | None]:
-    """Summarise which provider actually answered each case.
+    """Summarise which provider actually executed each case.
 
     Pure function over the per-case records the runner already stores; it never
     queries traces or the network.  A mock-only run is a legitimate plumbing
-    check and is never contaminated.  For a real requested provider, a mock
-    answer or a degraded abstention makes the whole report unusable as a model
-    quality number.
+    check and is never contaminated.  For a real requested provider, any case
+    executed by ``mock`` — answer, abstention, or degraded fallback — makes the
+    whole report unusable as a model quality number.
     """
     mix = Counter(str(row.get("provider") or "unknown") for row in rows)
     if (requested_provider or "").casefold() == "mock":
         return dict(mix), False, None
 
-    mock_answered = [
-        str(row.get("id") or "?")
-        for row in rows
-        if str(row.get("provider") or "").casefold() == "mock"
-        and not row.get("abstained")
-        and not row.get("error")
-    ]
-    degraded = [
-        str(row.get("id") or "?") for row in rows if row.get("degraded") and row.get("abstained")
-    ]
+    mock_executed: list[str] = []
+    degraded: list[str] = []
+    for row in rows:
+        if str(row.get("provider") or "").casefold() == "mock":
+            state = "abstention" if row.get("abstained") else "answer"
+            mock_executed.append(f"{row.get('id') or '?'} (mock {state})")
+        elif row.get("degraded") and row.get("abstained"):
+            degraded.append(str(row.get("id") or "?"))
     details: list[str] = []
-    if mock_answered:
-        details.append(f"{len(mock_answered)} case(s) answered by mock: {', '.join(mock_answered)}")
+    if mock_executed:
+        details.append(f"{len(mock_executed)} case(s) executed by mock: {', '.join(mock_executed)}")
     if degraded:
         details.append(
             f"{len(degraded)} degraded abstentions (provider outage/rate limit): "
@@ -392,12 +390,14 @@ class EvaluationRunner:
 
         traces: list[Mapping[str, Any]] = []
         retrieved: list[str] | None = None
+        trace_id_value: str | None = None
         if response is not None:
             trace_id = getattr(response, "trace_id", None) or (
                 response.get("trace_id") if isinstance(response, Mapping) else None
             )
             if trace_id:
-                traces = self._trace_payloads(str(trace_id))
+                trace_id_value = str(trace_id)
+                traces = self._trace_payloads(trace_id_value)
                 for trace in traces:
                     found = _retrieved_from_trace(trace)
                     if found is not None:
@@ -418,6 +418,9 @@ class EvaluationRunner:
         # from the response/traces already read above, not a new query.
         row["provider"] = _provider_for_case(response, traces)
         row["degraded"] = bool(_response_field(response, "degraded", False))
+        # Retries keep every trace on disk; this row always points at the final
+        # attempt, so trace/case mapping never depends on execution order.
+        row["trace_id"] = trace_id_value
         return row
 
     async def _run_case_with_retries(

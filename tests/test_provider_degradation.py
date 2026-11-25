@@ -63,6 +63,7 @@ async def test_failing_primary_then_mock_is_degraded(outage_settings, instant_sl
     assert result.provider == "mock"
     assert result.degraded is True
     assert result.raw["degraded"] is True
+    assert result.raw["reason"] == "all providers failed"
     assert router.stats()["degraded"] == 1
 
 

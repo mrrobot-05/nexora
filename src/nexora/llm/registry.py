@@ -438,22 +438,53 @@ class LLMRouter:
                 self._stats["cache_hits"] += 1
                 hit = cached.model_copy(deep=True)
                 hit.cached = True
+                if hit.provider == "mock" and str(names[0]).casefold() != "mock":
+                    # A mock response cached by a mock-only call must not be
+                    # presented as a real-provider answer in a later chain.
+                    hit.degraded = True
+                    raw = dict(hit.raw) if isinstance(hit.raw, dict) else {}
+                    raw.setdefault("degraded", True)
+                    raw.setdefault("reason", "all providers failed")
+                    hit.raw = raw
                 logger.debug("LLM cache hit for provider %s", name, extra={"provider": name})
                 return hit
         self._stats["cache_misses"] += 1
 
         attempted_any = False
-        # Degradation is a property of *this* call's chain: only a real (non-mock)
-        # provider that was actually attempted and failed makes the mock answer
-        # a degraded last resort.  A global failure counter would mislabel later
-        # mock-only calls after an earlier outage.
-        real_provider_failed = False
+        # Degradation is a property of *this* call's chain. Any real provider
+        # that was requested but could not produce a result makes a mock answer
+        # degraded: either it failed upstream (``provider_failed``) or the
+        # router's own token bucket skipped it (``local_throttled``). A global
+        # failure counter would mislabel later mock-only calls.
+        provider_failed = False
+        local_throttled = False
+        real_requested = str(names[0]).casefold() != "mock"
 
         def _failed(name: str, exc: ProviderError) -> None:
-            nonlocal real_provider_failed
+            nonlocal provider_failed
             self._record_failure(name, exc)
             if name != "mock":
-                real_provider_failed = True
+                provider_failed = True
+
+        def _mark_degraded(response: LLMResponse) -> None:
+            """Label a mock result as not-a-real-provider result, with a reason."""
+            reason = (
+                "rate_limited_local"
+                if local_throttled and not provider_failed
+                else "all providers failed"
+            )
+            response.degraded = True
+            response.raw = {
+                "degraded": True,
+                "reason": reason,
+                "last_error": (
+                    str(self.last_error)
+                    if provider_failed and self.last_error is not None
+                    else None
+                ),
+            }
+            self._stats["degraded"] += 1
+            logger.warning("LLM answer came from mock after %s", reason)
 
         for name in names:
             if deadline_s is not None and self._clock() - started >= deadline_s:
@@ -478,9 +509,10 @@ class LLMRouter:
                 if not await self._acquire_slot(
                     name, sleeper=sleeper, deadline_s=deadline_s, started=started
                 ):
-                    # A real provider was locally throttled: treat it like any
-                    # other outage so the fallback answer is marked degraded.
-                    real_provider_failed = True
+                    # The router's own bucket skipped this provider. It is not
+                    # an upstream outage, but a mock answer here is still not a
+                    # real-provider answer and must be marked as such.
+                    local_throttled = True
                     break
                 try:
                     async with self._semaphore(name):
@@ -523,25 +555,11 @@ class LLMRouter:
                     response.provider = provider.name
                     if not response.model:
                         response.model = str(getattr(provider, "model", provider.name))
-                    if provider.name == "mock" and real_provider_failed:
-                        # A real provider was attempted and failed in this call:
-                        # the mock answer is a degraded last resort, not evidence.
-                        response.degraded = True
-                        response.raw = {
-                            "degraded": True,
-                            "reason": "all real providers failed",
-                            "last_error": (
-                                str(self.last_error) if self.last_error is not None else None
-                            ),
-                        }
-                        self._stats["degraded"] += 1
-                        logger.warning(
-                            "All real LLM providers failed; using degraded mock response. "
-                            "last_error=%s",
-                            truncate_for_log(str(self.last_error), 200)
-                            if self.last_error
-                            else "none",
-                        )
+                    if provider.name == "mock" and real_requested:
+                        # A real provider was requested but could not answer.
+                        # The mock result is never evidence, whether the cause
+                        # was an upstream failure or local throttling.
+                        _mark_degraded(response)
                     degraded = response.degraded or (
                         isinstance(response.raw, dict) and response.raw.get("degraded") is True
                     )
@@ -555,9 +573,9 @@ class LLMRouter:
                         self._stats["fallbacks"] += 1
                     return response
 
-        # Last resort: deterministic mock.  Flag it as degraded only when a real
-        # provider was actually attempted and failed in this call; a mock-only
-        # chain that was skipped by the deadline is a normal offline answer.
+        # Last resort: deterministic mock. Flag it whenever a real provider was
+        # requested and did not answer (upstream failure or local throttle).
+        # A mock-only chain is a normal offline answer and stays non-degraded.
         mock = self.registry.build("mock")
         response = await mock.complete(
             messages,
@@ -565,18 +583,8 @@ class LLMRouter:
             max_tokens=max_tokens,
             response_format=response_format,
         )
-        if real_provider_failed:
-            response.degraded = True
-            response.raw = {
-                "degraded": True,
-                "reason": "all providers failed",
-                "last_error": str(self.last_error) if self.last_error is not None else None,
-            }
-            self._stats["degraded"] += 1
-            logger.warning(
-                "All LLM providers failed; returning degraded mock response. last_error=%s",
-                truncate_for_log(str(self.last_error), 200) if self.last_error else "none",
-            )
+        if real_requested:
+            _mark_degraded(response)
         return response
 
     async def complete_json(

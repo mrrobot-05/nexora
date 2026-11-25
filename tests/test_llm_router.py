@@ -139,9 +139,31 @@ async def test_all_providers_fail_returns_degraded_mock(configured, sleeper):
 
     assert result.provider == "mock"
     assert result.raw["degraded"] is True
+    assert result.raw["reason"] == "all providers failed"
     assert router.last_error is not None
     assert router.stats()["degraded"] == 1
     assert router.health()["mock"]["healthy"] is True
+
+
+@pytest.mark.asyncio
+async def test_local_token_bucket_throttle_marks_mock_degraded(configured, sleeper):
+    """A mock answer caused by the router's own bucket is rate_limited_local."""
+    configured.openrouter_api_key = None
+    configured.rate_limit_per_minute = 1  # 1/60 token per second: huge retry_after
+    configured.rate_limit_burst = 1
+    with respx.mock(assert_all_called=False) as mocked:
+        primary = mocked.post(GEMINI_URL).mock(return_value=httpx.Response(200, json=_gemini_ok()))
+        router = _router(configured, sleeper)
+        first = await router.complete([Message(role="user", content="first")])
+        assert first.provider == "gemini" and first.degraded is False
+        second = await router.complete([Message(role="user", content="second")])
+
+    assert primary.call_count == 1  # second call never reached HTTP
+    assert second.provider == "mock"
+    assert second.degraded is True
+    assert second.raw["degraded"] is True
+    assert second.raw["reason"] == "rate_limited_local"
+    assert router.stats()["degraded"] == 1
 
 
 @pytest.mark.asyncio
