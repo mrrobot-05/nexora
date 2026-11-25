@@ -20,6 +20,8 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from nexora.validation.injection import SCREENING_MARKER_REASON
+
 RELEVANCE_FLOOR = 0.15
 MIN_QUOTE_RATIO = 0.5
 MAX_UNSUPPORTED_RATIO = 0.3
@@ -36,6 +38,9 @@ class AbstentionInputs:
     unresolvable_citation: bool = False
     unsupported_claim_ratio: float = 0.0
     injection_detected: bool = False
+    #: An internal screening marker copied into the answer makes the claim
+    #: unverifiable; detected once with validation.injection.is_redaction_marker.
+    answer_has_screening_marker: bool = False
     error: str | None = None
     draft_answer: str | None = None
     relevance_floor: float = RELEVANCE_FLOOR
@@ -97,6 +102,8 @@ def should_abstain(state_like: Any) -> tuple[bool, list[str]]:
 
     if bool(_value(state_like, "injection_detected", False)):
         reasons.append("prompt injection detected in untrusted document text")
+    if bool(_value(state_like, "answer_has_screening_marker", False)):
+        reasons.append(SCREENING_MARKER_REASON)
 
     error = _value(state_like, "error", None)
     draft = _value(state_like, "draft_answer", None)

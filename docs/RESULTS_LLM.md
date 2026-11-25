@@ -697,3 +697,7 @@ citable) → pre-hardening held run (not citable) → two provider-503 full atte
 (citable rows, partial coverage). A complete clean 48-case baseline still needs
 a quota reset or a working paid/alternative provider.
 
+Merged rows were measured at answer-source fingerprint `8ab2080999ce…`; this marker-hygiene fix
+(repair once, then abstain on a copied `[redacted: …]` marker) landed afterwards and is **not**
+included in those rows; q044 is the one known instance.
+

@@ -39,6 +39,8 @@ from nexora.observability.tracing import timed_node
 from nexora.validation.citations import ABSTENTION_MESSAGE, validate_answer
 from nexora.validation.injection import (
     FAIL_CLOSED_FINDINGS,
+    SCREENING_MARKER_REASON,
+    is_redaction_marker,
     is_suspicious,
     redact_findings,
     reported_findings,
@@ -792,17 +794,22 @@ class GraphNodes:
         unresolvable = any(
             "could not be resolved" in reason or "valid range" in reason for reason in problems
         )
+        # Internal markers copied into the answer are never grounded, even if
+        # every citation verifies. Use the same single repair path as citation
+        # problems; a second marked answer falls through to abstention.
+        has_marker = is_redaction_marker(draft)
         no_evidence = not passages or not draft.strip() or draft.strip() == ABSTENTION_MESSAGE
         can_repair = (
             not validation.passed
             and int(state.get("repair_loops", 0)) < 1
             and not unmitigated
             and not no_evidence
-            and (validation.quote_match_ratio < 0.5 or unresolvable)
+            and (validation.quote_match_ratio < 0.5 or unresolvable or has_marker)
         )
         self._metric("quote_match_ratio", validation.quote_match_ratio)
         self._metric("unsupported_claim_ratio", validation.unsupported_claim_ratio)
         self._metric("unresolvable_citation", unresolvable)
+        self._metric("answer_has_screening_marker", has_marker)
         self._metric("should_repair", can_repair)
         return {
             "parsed_citations": citations,
@@ -819,6 +826,7 @@ class GraphNodes:
             state.get("context", ""),
             state.get("draft_answer", ""),
             problems,
+            screening_marker=is_redaction_marker(state.get("draft_answer", "") or ""),
         )
         loops = int(state.get("repair_loops", 0)) + 1
         try:
@@ -854,6 +862,13 @@ class GraphNodes:
             reasons.append(str(state["degraded_reason"]))
         if injection and not any("injection" in reason for reason in reasons):
             reasons.append("prompt injection detected in untrusted text")
+        # Fail closed even if validation was built by another caller: a marked
+        # answer must always report the exact, shared reason.
+        if (
+            is_redaction_marker(state.get("draft_answer", "") or "")
+            and SCREENING_MARKER_REASON not in reasons
+        ):
+            reasons.append(SCREENING_MARKER_REASON)
         if not reasons:
             reasons.append("evidence was not sufficient to answer the question")
         abstention_validation = validation.model_copy(

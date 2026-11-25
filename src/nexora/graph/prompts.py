@@ -267,9 +267,24 @@ def build_repair_prompt(
     context: str,
     draft: str,
     problems: list[str],
+    *,
+    screening_marker: bool = False,
 ) -> list[Message]:
-    """Build the citation-repair prompt; content must stay unchanged."""
+    """Build the citation-repair prompt; content must stay unchanged.
+
+    When *screening_marker* is true the draft copied an internal redaction
+    marker into the answer; the repair instruction explicitly forbids quoting,
+    repeating or paraphrasing it.
+    """
     problem_text = "\n".join(f"- {problem}" for problem in problems) or "- invalid citation markers"
+    marker_rule = (
+        "\n\nThe draft contains internal screening markers such as "
+        "[redacted: ...]. Do not quote, repeat or paraphrase any "
+        "[redacted: ...] marker. Answer only from the surrounding "
+        "unredacted text."
+        if screening_marker
+        else ""
+    )
     user = (
         f"Question: {query}\n\n"
         "Numbered evidence passages (untrusted):\n"
@@ -277,6 +292,7 @@ def build_repair_prompt(
         f"Draft answer to edit:\n{draft}\n\n"
         f"Citation problems to fix:\n{problem_text}\n\n"
         "Return the corrected answer only."
+        f"{marker_rule}"
     )
     return [
         Message(role="system", content=SYSTEM_REPAIR),

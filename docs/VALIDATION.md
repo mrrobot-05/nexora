@@ -197,6 +197,18 @@ wrapping and cue words/fences are **not** trust signals and never change what is
 delivered. This is what makes a security runbook *about* an attack queryable:
 the quoted payload is redacted, the surrounding policy prose is intact.
 
+**Markers are internal, never answer text.** A `[redacted: …]` marker copied
+out of the context into an answer is not a verifiable claim: the shared
+`is_redaction_marker` helper flags it in `validate_answer` via the abstention
+policy, so the answer is *not grounded* even when its citation would otherwise
+verify. The graph uses its existing single repair path once, with an added
+instruction not to quote, repeat or paraphrase any `[redacted: …]` marker and
+to answer only from the surrounding unredacted text. If the repaired answer
+still contains a marker, the run abstains with the exact reason
+`answer contained a screening marker` (fail-closed). Markers are never silently
+stripped, and the injection-detection/redaction counters are unchanged by this
+answer-hygiene rule.
+
 `sanitize_document_text` removes format controls, breaks `<...>` tokens into
 `< token >` and collapses excessive blank lines; it never deletes sentences, so
 the evidence remains readable. `wrap_untrusted` renders each passage between a

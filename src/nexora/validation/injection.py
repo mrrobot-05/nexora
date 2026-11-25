@@ -448,6 +448,10 @@ def reported_findings(findings: list[Finding], limit: int = MAX_FINDINGS) -> lis
 REDACTION_TEMPLATE = "[redacted: {category}]"
 _REDACTION_RE = re.compile(r"\[redacted:\s*[a-z_]+\]")
 
+#: Exact abstention reason used when a model copies an internal marker into its
+#: answer. Shared by the policy, validator and graph so the string cannot drift.
+SCREENING_MARKER_REASON = "answer contained a screening marker"
+
 
 def is_redaction_marker(text: str) -> bool:
     """True when *text* contains a marker emitted by :func:`redact_findings`."""
@@ -600,6 +604,7 @@ __all__ = [
     "Finding",
     "FindingContext",
     "REDACTION_TEMPLATE",
+    "SCREENING_MARKER_REASON",
     "classify_findings",
     "injection_score",
     "is_redaction_marker",

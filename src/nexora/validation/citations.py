@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from nexora.models import Citation, RetrievedChunk, ValidationResult
+from nexora.validation.injection import is_redaction_marker
 from nexora.validation.policy import AbstentionInputs, should_abstain
 
 ABSTENTION_MESSAGE = (
@@ -858,6 +859,7 @@ def validate_answer(
         unresolvable_citation=bool(parsed.problems),
         unsupported_claim_ratio=u_ratio,
         injection_detected=injection_detected,
+        answer_has_screening_marker=is_redaction_marker(answer),
         draft_answer=answer,
         min_quote_ratio=min_quote_ratio,
         max_unsupported_ratio=max_unsupported,
