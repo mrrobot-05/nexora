@@ -54,6 +54,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--difficulty", action="append", default=None, help="difficulty filter (repeatable)"
     )
+    parser.add_argument(
+        "--ids",
+        default=None,
+        help=(
+            "comma-separated golden case ids (e.g. q001,q003); intersects with "
+            "--tag/--difficulty and is applied before --limit"
+        ),
+    )
     parser.add_argument("--name", default=None, help="human-readable run name")
     parser.add_argument(
         "--json", action="store_true", help="print only a machine-readable JSON summary to stdout"
@@ -109,6 +117,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="downgrade a wholesale golden-id resolution failure to a warning",
     )
     return parser
+
+
+def parse_case_ids(raw: str | None, cases: list[Any]) -> list[str] | None:
+    """Parse ``--ids`` and reject empty or unknown ids before any graph work."""
+    if raw is None:
+        return None
+    if not raw.strip():
+        raise ValueError("--ids requires a comma-separated list of case ids")
+    ids = [part.strip() for part in raw.split(",")]
+    if any(not value for value in ids):
+        raise ValueError("empty case id in --ids")
+    known = {case.id for case in cases}
+    unknown = [value for value in ids if value not in known]
+    if unknown:
+        raise ValueError(f"unknown case id(s) in --ids: {', '.join(unknown)}")
+    return list(dict.fromkeys(ids))
 
 
 def _build_stack(args: argparse.Namespace) -> tuple[Any, Any, Any, Any]:
@@ -277,8 +301,17 @@ def main(argv: list[str] | None = None) -> int:
         from nexora.evaluation.runner import EvaluationRunner
 
         all_cases = load_dataset(args.dataset)
+        try:
+            wanted_ids = parse_case_ids(args.ids, all_cases)
+        except ValueError as exc:
+            print(f"run_eval: FAILED: {exc}", file=sys.stderr)
+            return 2
         cases = filter_cases(
-            all_cases, tags=args.tag, difficulties=args.difficulty, limit=args.limit
+            all_cases,
+            tags=args.tag,
+            difficulties=args.difficulty,
+            ids=wanted_ids,
+            limit=args.limit,
         )
         settings, repo, graph, _database = _build_stack(args)
         runner = EvaluationRunner(
@@ -364,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
                 "contamination_reason": getattr(report, "contamination_reason", None),
                 "fail_on_contamination": args.fail_on_contamination,
                 "allow_unresolved": args.allow_unresolved,
+                "ids_requested": wanted_ids,
             }
             print(json.dumps(summary, ensure_ascii=False, indent=2))
         elif not args.quiet:
