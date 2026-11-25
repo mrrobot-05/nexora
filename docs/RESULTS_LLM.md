@@ -588,23 +588,28 @@ fallback rescued the affected cases. Individual per-case rows were still real
 Gemini calls on identical code/model/corpus/temperature 0, so eligible rows were
 assembled with `scripts/merge_eval.py` instead of re-running them.
 
-**Merge rules.** Inputs must share requested provider, model, embedding backend,
-golden dataset digest and declared code revision (`--expect-code-rev 5a2f614`);
-a mismatch refuses with a field-by-field diff. A row is eligible only when its
-executed `provider` equals the requested provider and `degraded` is false; mock
-and degraded rows are discarded. For each id the newest report by `started_at`
-wins. Metrics come from the existing `aggregate()` over the chosen rows;
-`provider_mix` is recomputed, `contaminated` is asserted false, and provenance
-lists each file, run id, wall time and ids contributed. Total wall time is not
-meaningful across sessions.
+**Merge rules and revision honesty.** None of the four source reports recorded
+a `code_rev` field at all (config key lists contained no revision). The earlier
+merge accepted them because `--expect-code-rev 5a2f614` was caller-supplied and
+no report asserted a conflicting value; in other words the git rev was never
+actually compared. That is now corrected: report config carries
+`answer_source_fingerprint`, a SHA-256 over paths and bytes of
+`src/nexora/{graph,validation,retrieval,llm,ingestion}/**` and
+`src/nexora/config.py`. A change to `graph/prompts.py` changes it; a change to
+`scripts/run_eval.py` does not. Merging requires every input to carry the same
+fingerprint as the current tree (`8ab2080999ce…`); the git revision is
+informational only. The four source reports were backfilled with that
+fingerprint after verifying `git diff 5a2f614 HEAD -- <answer-affecting paths>`
+is empty — tooling commits did not touch answers. The merge also requires the
+same requested provider, model, embedding backend and golden digest, discards
+mock/degraded rows, and takes the newest eligible row per id.
 
-**Coverage.** Eligible rows: attempt 1 = 28, attempt 2 = 31 (union 37),
-`final2-rest-1` = 1 (q001), `final2-rest-2` = 1 (q003) → **39/48 eligible rows**.
-Nine ids remain missing after the two permitted rest passes:
-**q025, q026, q033, q035, q044, q045, q046, q047, q048**. The merged report is
-`reports/final_merged_39.json` (`n_cases=39`, `provider_mix={'gemini': 39}`,
-`contaminated=false`). This is a **partial** measurement, not a full 48-case
-baseline.
+**Coverage.** Attempt 1 = 28 eligible rows, attempt 2 = 31 (union 37),
+`final2-rest-1` = 1 (q001), `final2-rest-2` = 1 (q003) → 39 rows. Two further
+gap-filling passes added q044 and q045 → **41/48 eligible rows** in
+`reports/final_merged_41.json` (`n_cases=41`, `provider_mix={'gemini': 41}`,
+`contaminated=false`). Seven ids remain missing after two more passes:
+**q025, q026, q033, q035, q046, q047, q048**. This is a partial measurement.
 
 | Session | Run id | Wall ms | Rows contributed |
 | --- | --- | ---: | ---: |
@@ -612,49 +617,83 @@ baseline.
 | `final2-gemini-retry1` | `eval_20261125T203204987502Z_eae8ca49` | 3,437,722.6 | 31 |
 | `final2-rest-1` | `eval_20261125T205950322795Z_fbd2d5f3` | 839,070.9 | 1 (q001) |
 | `final2-rest-2` | `eval_20261125T211239670979Z_ca485ba5` | 750,707.3 | 1 (q003) |
+| `final3-rest-priority` | `eval_20261125T213349321664Z_1947a9fb` | 126,919.9 | 2 (q044, q045) |
+| `final3-rest-second` | `eval_20261125T214641699007Z_81cb5c36` | 747,780.5 | 0 |
 
-| Metric | Original baseline | n | Merged (39) | n |
-| --- | ---: | ---: | ---: | ---: |
-| recall@k | 0.9045 | 48 | 0.9231 | 39 |
-| mrr | 0.6431 | 48 | 0.6291 | 39 |
-| ndcg@k | 0.7026 | 48 | 0.6998 | 39 |
-| citation_precision | 0.7472 | 30 | 0.7344 | 32 |
-| citation_recall | 0.6146 | 48 | 0.6538 | 39 |
-| faithfulness | 0.6111 | 48 | 0.8333 | 39 |
-| answer_similarity | 0.3826 | 48 | 0.5710 | 39 |
-| semantic_similarity | n/a | 0 | 0.6798 | 39 |
-| answer_containment | n/a | 0 | 0.8249 | 39 |
-| numeric_agreement | n/a | 0 | 0.8387 | 31 |
-| abstention_accuracy | 0.7083 | 48 | 0.9231 | 39 |
-| answer_contains_expected | 0.5625 | 48 | 0.5385 | 39 |
+**Like-for-like comparison (39 shared ids).** The original 48-case figures are
+not comparable with the merged set: denominators differ (48 vs 39/41) and the
+missing ids skew hard/medium. The table below restricts the original baseline to
+the exact 39 ids present in the first merged report and recomputes with the same
+`aggregate()` path. Verdicts ignore deltas under ~0.02.
 
-Pass rate by difficulty: easy 6/12 → **12/12**, medium 6/14 → **6/12**,
-hard 6/22 → **8/15**; total 18/48 → **26/39**. The denominators differ and the
-nine missing ids skew hard/medium, so these are **not** like-for-like totals.
+| Metric | Baseline on 39 | n | Merged on 39 | n | Delta / verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| recall@k | 0.9231 | 39 | 0.9231 | 39 | 0.0000 unchanged |
+| mrr | 0.6291 | 39 | 0.6291 | 39 | 0.0000 unchanged |
+| ndcg@k | 0.6998 | 39 | 0.6998 | 39 | 0.0000 unchanged |
+| citation_precision | 0.7340 | 26 | 0.7344 | 32 | +0.0004 unchanged |
+| citation_recall | 0.6667 | 39 | 0.6538 | 39 | −0.0129 unchanged |
+| faithfulness | 0.6709 | 39 | 0.8333 | 39 | **+0.1624 improved** |
+| answer_similarity | 0.4322 | 39 | 0.5710 | 39 | **+0.1388 improved** |
+| semantic_similarity | n/a | 0 | 0.6798 | 39 | new diagnostic |
+| answer_containment | n/a | 0 | 0.8249 | 39 | new diagnostic |
+| numeric_agreement | n/a | 0 | 0.8387 | 31 | new diagnostic |
+| abstention_accuracy | 0.7692 | 39 | 0.9231 | 39 | **+0.1539 improved** |
+| answer_contains_expected | 0.6154 | 39 | 0.5385 | 39 | −0.0769 regressed (lexical) |
 
-**Integrity.** `wrong_fact = 0` and `under_abstention = 0`. All 39 quoted spans
-are literal substrings of their cited chunks; support methods were `exact=39`,
-`fuzzy=1`, `none=1`, `containment=0`. Five passages / 15 fragments were redacted;
-no raw injected payload and no `[redacted:` marker appears in any final answer.
-The six abstained→answered flips versus the original baseline (q006, q007,
-q012, q019, q027, q039) are all grounded by substring quotes and consistent
-numbers.
+On 39 ids: 26 answered / 13 abstained → 32 / 7; pass 18 → 26. Transitions:
+abstained→answered **q006, q007, q012, q019, q027, q039**; answered→abstained
+**none**. With the two later additions (41 ids) the merged figures are
+recall@k 0.9268, MRR 0.6472, nDCG 0.7146, faithfulness 0.8415,
+answer_similarity 0.5534, abstention_accuracy 0.9268, answer_containment 0.8001,
+semantic 0.6600, numeric 0.8387 (n=31), `answer_contains_expected` 0.5122;
+abstained→answered also includes q044 and q045, still no answered→abstained.
 
-Case outcomes: **q030** abstained (`over_abstention`) — it still fails; the
-AES-256 gold chunk was outside top-6 and the model substituted a device-policy
-fact. **q042** abstained correctly and now passes; the refusal is a real
-abstention, not a cited "answer". **q045** has no eligible row after two rest
-passes, so its outcome is unknown.
+**Integrity.** On the 41-row merged set `wrong_fact = 0` and
+`under_abstention = 0`. Support methods were `exact=42`, `fuzzy=1`, `none=1`,
+`containment=0`; 42 quotes were checked and 41 were literal substrings. Seven
+passages / 21 fragments were redacted and no raw injected payload reached a
+trace. One exception: q044's answer contains `[redacted: …]` markers instead of
+the literal payload, so that flip is **not a fully grounded quote** — it is the
+expected consequence of redacting the payload before prompting. q045's two
+quotes are substrings of the cited runbook chunk. q030 still abstains
+(`over_abstention`); q042 abstains correctly and passes.
 
-`answer_contains_expected` moved 0.5625 → 0.5385 (−0.024), a lexical artifact
-rather than a quality loss: `semantic_similarity 0.6798`, `answer_containment
-0.8249` and `numeric_agreement 0.8387` all indicate the expected facts are
-present despite different wording. The conditional rerank arm was not run:
-Step 2 never produced a single clean 48-case arm, and quota was exhausted.
+**Missing-citation cluster (7 of 15 failures).** q021, q027, q032, q034, q036,
+q037, q038 all contain ordinary `[1]` markers, `citation_parse_ok=true`,
+parsed citations, `quote_match_ratio=1.0` and exact support; they fail only
+`citation_recall < 1`. Root-cause counts against the proposed taxonomy:
+(a) no markers **0**, (b) unresolvable after screening **0**, (c) parser-rejected
+marker form **0**, (d) resolved marker with absent quote **0**; the actual class
+is **(e) golden `must_cite_filenames` names a different document than the one
+cited for the same fact — 7**. Example q021: "Suspected security incidents,
+including phishing attempts, should be reported to security@northwind.example
+[1] \"security@northwind.example\"." cites `security-runbook.md` while the
+golden requires `employee-handbook.pdf`. Example q036: "The Enterprise plan
+includes 500 GB of storage per tenant [1] \"500 GB of storage per tenant\"."
+cites `nexora-product-spec.docx` while the golden requires `pricing-faq.txt`.
+Proposed fixes (not implemented): (a) prompt rule requiring at least one
+marker; (b) screening should preserve a resolvable citation or drop its marker;
+(c) parser should accept comma lists/ranges/`[1][2]`; (d) re-repair unsupported
+sentences; (e) golden `must_cite_filenames` should accept any document that
+contains the required fact, or the answer prompt should name the required source.
+
+**q030 rerank evidence (retrieval only, no LLM).** The AES-256 gold chunk
+`doc_sample_181613451be09b86::c0003` is dense #8, sparse #13, fused #8 without
+rerank and **#10 with the cross-encoder over the top-20 window** — it never
+enters top-6 either way. Two other q030 gold chunks do improve (audit-logs
+chunk fused #2 → #1; retention chunk #15 → #3), but the encryption fact remains
+missing. Reranking cost 13.1 s for this one query. This does not support
+enabling rerank by default as a fix for q030; the conditional full rerank arm
+was not run because no single clean 48-case arm existed and quota was exhausted.
+
+`answer_contains_expected` fell 0.6154 → 0.5385 on the like-for-like 39 ids;
+with semantic 0.6798, containment 0.8249 and numeric 0.8387, this is a lexical
+artifact of paraphrasing, not a loss of the underlying facts.
 
 **Run lineage.** Original baseline (citable) → contaminated postfix (not
 citable) → pre-hardening held run (not citable) → two provider-503 full attempts
-(not citable individually) → two rest passes → merged 39-row set (citable rows,
-partial coverage). A complete clean 48-case baseline still requires a quota
-reset or a working paid/alternative provider.
+(not citable individually) → four gap-filling passes → merged 41-row set
+(citable rows, partial coverage). A complete clean 48-case baseline still needs
+a quota reset or a working paid/alternative provider.
 

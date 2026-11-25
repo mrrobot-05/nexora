@@ -239,17 +239,19 @@ audit and verdict are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
 
 ## Final merged measurement (gemini/gemini-3.1-flash-lite)
 
-A single clean 48-case arm was impossible after 389 upstream HTTP 503s and
-28 timeouts, so eligible real-provider rows from four sessions at code `5a2f614`
-were merged with `scripts/merge_eval.py` (provider/model/backend/golden/code-rev
-compatibility enforced; newest eligible row per id wins).
-Coverage is **39/48** (`provider_mix={'gemini': 39}`, `contaminated=false`);
-nine ids remain missing after two rest passes: q025, q026, q033, q035, q044,
-q045, q046, q047, q048. Answer-level headline numbers: 32 answered / 7 abstained,
-answer_similarity **0.5710**, faithfulness **0.8333**, abstention_accuracy
-**0.9231**, citation_precision **0.7344** (n=32), citation_recall **0.6538**,
-semantic_similarity **0.6798**, answer_containment **0.8249**, numeric_agreement
-**0.8387** (n=31). `wrong_fact=0` and `under_abstention=0`; all 39 quotes are
-substrings. This is a partial set, not a like-for-like 48-case baseline —
-full provenance, taxonomy and caveats are in
-[`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
+A clean 48-case arm was impossible after 389 upstream HTTP 503s and 28 timeouts;
+eligible real-provider rows from six sessions were merged with
+`scripts/merge_eval.py`. Compatibility now uses an answer-source fingerprint
+(git revision is informational); the git rev was never actually recorded on the
+source reports, so the old merge's "revision check" was caller-supplied only.
+Final coverage is **41/48** (`provider_mix={'gemini': 41}`,
+`contaminated=false`), missing q025, q026, q033, q035, q046, q047, q048.
+The only fair comparison restricts the original baseline to the same 39 shared
+ids: faithfulness 0.6709 → **0.8333**, answer_similarity 0.4322 → **0.5710**,
+abstention_accuracy 0.7692 → **0.9231**, citation_recall 0.6667 → 0.6538,
+answer_contains_expected 0.6154 → **0.5385** (lexical artifact; containment
+0.8249 and semantic 0.6798 show the facts are present). `wrong_fact=0` and
+`under_abstention=0`; no answered→abstained regressions. The original 48-case
+numbers are not comparable (different denominators, missing ids skew hard).
+Full provenance, taxonomy, citation-gap root causes and q030 rerank evidence
+are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).

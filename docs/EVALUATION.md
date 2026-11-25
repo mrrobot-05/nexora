@@ -413,3 +413,13 @@ on disk for audit. Analysis should resolve one trace per case by that id (or by
 query key), never by array index. The router also sets
 `response.raw['reason']` on degraded answers (`rate_limited_local` versus
 `all providers failed`); see `docs/LLM_PROVIDERS.md`.
+
+`scripts/merge_eval.py` refuses to combine reports from different answer
+implementations. Compatibility is based on `config.answer_source_fingerprint`,
+a SHA-256 over paths and bytes of `src/nexora/{graph,validation,retrieval,llm,
+ingestion}/**` and `src/nexora/config.py` (eval scripts, docs and `.env` are
+excluded). A change to `graph/prompts.py` changes it; a change to
+`scripts/run_eval.py` does not. Merging requires every input to carry the same
+fingerprint as the current tree. A git revision, if present, is **informational**
+and never used for answer compatibility: tooling commits must not invalidate
+otherwise identical answer rows.
