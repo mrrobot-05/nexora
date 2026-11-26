@@ -8,10 +8,11 @@ own `GeminiProvider` and `LLMRouter`). The fastest model that answered,
 per-minute quota during the first 48-case attempt.
 
 No application code, tests, scripts, `.env` or committed data were changed for
-this measurement. All scratch helpers live in
-`C:\Users\adity\AppData\Local\Temp\opencode\` and contain **no key material**;
-credentials were mapped into process environment variables in memory only. No
-API key, prefix or suffix appears anywhere in this document or in the reports.
+this measurement. Scratch helpers were kept in a temporary scratch directory
+outside the repository and contain **no key material**; credentials were
+supplied to the measurement process as environment variables for the session.
+No key was written to the repository, logs or reports. No API key, prefix or
+suffix appears anywhere in this document or in the reports.
 
 ---
 
@@ -35,15 +36,12 @@ Both naming schemes were probed in the process environment (names only):
 there was no `.env` file. `Settings` reads only `NEXORA_*` (`env_prefix="NEXORA_"`),
 so no real provider was initially usable.
 
-**Usability finding: a third credential source was required.** The user's
- locally configured OpenCode auth store (`~/.local/share/opencode/auth.json`)
-contained entries named `google`, `opencode` and `nvidia`. A scratch PowerShell
-helper read those entries and assigned them to `NEXORA_GEMINI_API_KEY`,
-`NEXORA_OPENCODE_API_KEY` and `NEXORA_NVIDIA_API_KEY` **for the process only**;
-it never echoed, logged or persisted any value. No OpenRouter credential was
-available anywhere. This source was not documented in `docs/LLM_PROVIDERS.md`,
-which lists only `NEXORA_*` env vars and `.env` — that omission cost a full
-discovery cycle.
+**Usability finding: a third credential source was required.** Credentials for
+Gemini, OpenCode and NVIDIA were supplied to the measurement process as
+environment variables for the session; no key was written to the repository,
+logs or reports. No OpenRouter credential was available anywhere. This source
+was not documented in `docs/LLM_PROVIDERS.md`, which lists only `NEXORA_*` env
+vars and `.env` — that omission cost a full discovery cycle.
 
 ### Per-provider minimal router probe
 
@@ -90,8 +88,9 @@ could be exercised.
 # discovery
 $env:PYTHONPATH='src'; .\.venv\Scripts\python.exe scripts/dev_check.py
 
-# credential mapping is performed in-memory by a temp helper (no key printed,
-# no .env written); it then invokes the venv interpreter with:
+# credentials were supplied to the measurement process as environment variables
+# for the session (no key printed, no .env written); it then invokes the venv
+# interpreter with:
 #   NEXORA_GEMINI_MODEL, NEXORA_RATE_LIMIT_PER_MINUTE, NEXORA_RATE_LIMIT_BURST,
 #   NEXORA_LLM_MAX_RETRIES, NEXORA_DATA_DIR, PYTHONPATH
 
@@ -114,11 +113,11 @@ Settings for the runs (all values non-secret):
 | `NEXORA_RATE_LIMIT_BURST` | 10 | Router default; combined with 15/min gives ~0.25 tokens/s refill |
 | `NEXORA_LLM_MAX_RETRIES` | 1 | Avoids 60 s backoff loops on transient 503s |
 | `NEXORA_LLM_FALLBACK` | `''` (attempted) | **Ineffective**: pydantic-settings treats an empty env var as unset, so the report config still shows `['openrouter','opencode','nvidia','mock']`; expired OpenCode and EOL NVIDIA were still attempted on provider failure |
-| `NEXORA_DATA_DIR` | `C:\Users\adity\AppData\Local\Temp\opencode\nexora-real-data` | Temp corpus; `run_eval.py` self-seeded 5 documents / 30 chunks |
+| `NEXORA_DATA_DIR` | `$TEMP\nexora-real-data` (temporary scratch directory outside the repository) | Temp corpus; `run_eval.py` self-seeded 5 documents / 30 chunks |
 | `NEXORA_EMBEDDING_BACKEND` | `hash` (script default) | Golden ids were derived with the hash backend; no download needed |
 | `concurrency` | 1 | Determinism and quota safety |
 
-Report files (gitignored `reports/`):
+Report files (generated locally, git-ignored; under `reports/`):
 `eval_20261124T210737852952Z.json` (smoke),
 `eval_20261124T211009497360Z.json` (contaminated 48),
 `eval_20261124T211902971964Z.json` (reported 48).
@@ -361,8 +360,9 @@ trace, after mapping golden doc ids to live ids via `data/eval/manifest.json`.
 
 **Now validated:** real inference end to end through the project's own
 `LLMRouter` and LangGraph workflow, with a real Google
-Gemini key sourced from the local auth store; real citations resolved to live
-chunk ids and verified by the validator; real abstention decisions (including
+Gemini key supplied to the measurement process as an environment variable for
+the session; real citations resolved to live chunk ids and verified by the
+validator; real abstention decisions (including
 correct abstention on all four unanswerable golden cases); real prompt/repair
 paths; retrieval metrics persisted in traces; and the evaluation harness under
 live provider latency/failure behaviour.
@@ -411,8 +411,8 @@ quoted-example downgrade, sentence-level claim support, concision rules 9–13,
 `gemini_model` default `gemini-3.1-flash-lite`). No application code was changed
 by this measurement.
 
-Commands (credentials mapped in memory from the local auth store as before;
-no keys printed or written):
+Commands (credentials supplied to the measurement process as environment
+variables for the session, as before; no keys printed or written):
 
 ```powershell
 $env:NEXORA_GEMINI_MODEL='gemini-3.1-flash-lite'

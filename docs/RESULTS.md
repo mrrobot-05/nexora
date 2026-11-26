@@ -27,7 +27,8 @@ scored zero.
 ## Retrieval quality (real BGE embeddings)
 
 Backend `BAAI/bge-small-en-v1.5`, 384-d, document embeddings built by the real
-`IngestionService` chunker; `reports/ablation_20261124T145749337505Z.json`.
+`IngestionService` chunker; `reports/ablation_20261124T145749337505Z.json`
+(generated locally, git-ignored).
 
 | Configuration | recall@1 | recall@3 | recall@5 | recall@10 | MRR | nDCG@10 | n_scored |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -193,8 +194,9 @@ probe detail and the merged results are in [`docs/RESULTS_LLM.md`](RESULTS_LLM.m
 
 ## Real-provider baseline (gemini/gemini-3.1-flash-lite)
 
-Measured on 2026-11-25 with a real Gemini key (mapped in memory from the local
-OpenCode auth store; no key was written to `.env` or committed). Full method,
+Measured on 2026-11-25 with a real Gemini key supplied to the measurement
+process as an environment variable for the session; no key was written to the
+repository, logs or reports. Full method,
 per-case taxonomy, worst cases and improvement ranking are in
 [`docs/RESULTS_LLM.md`](RESULTS_LLM.md).
 

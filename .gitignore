@@ -32,7 +32,7 @@ data/uploads/
 data/index/
 data/cache/
 data/traces/
-data/eval/
+# data/eval/ is not ignored: the golden set and manifest are versioned fixtures
 data/*.db
 data/*.db-*
 chroma/

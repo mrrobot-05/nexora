@@ -4,10 +4,11 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x` (current `main` / `develop`) | Yes |
+| `0.1.x` (current default branch) | Yes |
 | Earlier pre-release commits | No |
 
-Security fixes land on `main` and are backported to `develop` where applicable.
+Security fixes land on the default branch. Backports to other supported branches
+are handled case by case where applicable.
 
 ## Reporting a vulnerability privately
 

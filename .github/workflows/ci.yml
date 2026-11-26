@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, master, develop]
   pull_request:
 
 permissions:
@@ -20,7 +20,7 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - name: Install ruff
-        run: pip install ruff
+        run: pip install ruff==0.17.6
       - name: Ruff lint
         run: ruff check src tests frontend scripts
       - name: Ruff format check
@@ -68,6 +68,7 @@ jobs:
   # Optional smoke check: builds the image only, never starts the container.
   # No Docker daemon is available during the authoring of this file, so the
   # build itself is unverified locally; CI is where it gets exercised.
+  # Non-blocking for now; make this job blocking once the build is verified.
   docker:
     needs: lint
     continue-on-error: true
