@@ -31,8 +31,8 @@ computed locally with sentence-transformers; no paid embedding API is used.
                                            ▼
    ┌──────────────────────────────────────────────────────────────────────────────┐
    │  LangGraph workflow  (src/nexora/graph)                                     │
-   │  parse_query → retrieve → grade ⇄ rewrite → build_context → generate        │
-   │              → validate_citations ⇄ repair → finalize | abstain             │
+   │  parse_query → retrieve → screen_passages → grade ⇄ rewrite → build_context │
+   │              → generate → validate_citations ⇄ repair → finalize | abstain  │
    └──────────┬──────────────────────────────────┬────────────────────────────────┘
               │                                  │
               ▼                                  ▼
@@ -676,3 +676,10 @@ through the frozen contract. Detail is owned by the linked documents.
   `generate`, and `retrieval_loops` counts retrieval passes (incremented in `retrieve`),
   making the default budget two retrieval passes. See `docs/WORKFLOW.md` §§3 and 5, which
   owns the compiled-edge list and the documented deviations.
+* **Screening node (§1/§6).** The compiled workflow inserts `screen_passages` between
+  `retrieve` and `grade`, so every passage and its metadata (`section`, `doc_id`,
+  `filename`) is redacted before `grade`, `rewrite`, `build_context`, `generate` and
+  `repair`; the query itself is redacted at `parse_query`. The numbered node table in §6
+  predates that node: `docs/WORKFLOW.md` §§2–3 and `docs/VALIDATION.md` own the current
+  node list, edges and redaction ordering. A medium/high finding in the user query routes
+  to `abstain` before retrieval or grading.
