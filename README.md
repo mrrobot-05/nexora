@@ -28,6 +28,7 @@ All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (
 - [Retrieval pipeline](#retrieval-pipeline)
 - [Agentic workflow](#agentic-workflow)
 - [Measured results](#measured-results)
+- [Demo and media](#demo-and-media)
 - [Security and trust](#security-and-trust)
 - [Tech stack](#tech-stack)
 - [Quickstart](#quickstart)
@@ -203,6 +204,19 @@ Real Gemini (`gemini-3.1-flash-lite`) rows were collected across six sessions in
 
 On those 39 ids, 26 answered / 13 abstained became 32 / 7; q044 and q045 were added later, both as abstained→answered flips — q044 is a caveat: its row predates the marker-hygiene fix and its answer contains `[redacted: …]` markers, so it is not a fully grounded quote ([docs/RESULTS_LLM.md](docs/RESULTS_LLM.md)). `answer_contains_expected` falling to 0.5385 is a lexical artifact of paraphrasing — semantic similarity 0.6798 and answer containment 0.8249 show the facts are present. Provider availability is a separate question from configured keys ([docs/LLM_PROVIDERS.md](docs/LLM_PROVIDERS.md)). Reproduce the ablation and mock eval commands below; the real-provider runs require a working free-tier key and are documented with exact run ids in [docs/RESULTS_LLM.md](docs/RESULTS_LLM.md) (`reports/final_merged_41.json`).
 
+## Demo and media
+
+![Nexora SPA grounded answer](docs/assets/demo/spa/ask-answer.png)
+
+| Asked / answered | Corpus / evaluation | Evidence |
+| --- | --- | --- |
+| [Grounded answer](docs/assets/demo/spa/ask-answer.png) — the 30-day refund answer with its verified citation | [Documents](docs/assets/demo/spa/documents.png) — five ready documents and 30 chunks | [Sources drawer](docs/assets/demo/spa/ask-sources.png) — the cited passage and verbatim quote |
+| [Empty Ask](docs/assets/demo/spa/ask-empty.png) — landing state with example prompts | [Evaluation](docs/assets/demo/spa/evaluation.png) — the 48-case golden set and run controls | [Traces](docs/assets/demo/spa/traces.png) — query traces with provider, confidence and latency |
+
+[Watch the SPA walkthrough (spa-demo.webm)](docs/assets/demo/spa/spa-demo.webm) — VP9, 1440×900, ~31 s, ~4.5 MB. It is webm to keep the file small; `ffmpeg -i spa-demo.webm -c:v libx264 -pix_fmt yuv420p demo.mp4` converts it to MP4.
+
+Frame-by-frame captions: [docs/assets/demo/CAPTIONS.md](docs/assets/demo/CAPTIONS.md). Validation method and limits: [docs/MCP_TESTING.md](docs/MCP_TESTING.md).
+
 ## Security and trust
 
 All document text is untrusted. The defence layers, in order:
@@ -253,6 +267,10 @@ make demo   # seed the five bundled sample documents (30 chunks), idempotent
 make dev    # FastAPI on http://127.0.0.1:8000 (docs at /docs)
 make ui     # Streamlit on http://127.0.0.1:8501 (second terminal)
 ```
+
+Two UI modes use the same API and Python setup. The **web SPA** in `web/` runs with `make web-dev` on `http://127.0.0.1:5173` (Vite proxies `/api` and `/health` to `:8000`), and `make web-build` writes `web/dist`, which FastAPI serves at `/` when that directory exists.
+Install its toolchain once with `make web-install` (Node.js 20+ and npm); neither is needed for the API or its tests.
+`make ui` remains the **legacy Streamlit client** on `:8501`; see [docs/UI.md](docs/UI.md) for both clients.
 
 Passing `--python` explicitly lets `uv pip install` target the venv without activating it; plain `uv pip install -e ".[dev]"` fails outside an active environment ("No virtual environment found").
 

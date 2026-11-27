@@ -55,3 +55,13 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Web SPA and browser E2E toolchains (installed locally, not source)
+web/node_modules/
+web/dist/
+tools/e2e/node_modules/
+
+# Local agent session state
+.openchamber/
+
+# Note: docs/assets/ demo media (PNG/GIF/webm) is intentionally versioned.
