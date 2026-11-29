@@ -1,0 +1,13 @@
+{
+  "name": "nexora-e2e-capture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-browser E2E screenshots and video capture for the Nexora Streamlit UI",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.65.1"
+  }
+}
