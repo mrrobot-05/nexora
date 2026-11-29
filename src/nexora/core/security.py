@@ -18,7 +18,7 @@ import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from nexora.core.errors import PayloadTooLargeError, SecurityError, UnsupportedFileError
@@ -261,7 +261,9 @@ def safe_path_join(base: Path, *parts: str | Path) -> Path:
     outside the base directory is rejected as well. Windows drive-letter and
     UNC forms are rejected even when running on POSIX, as are Windows reserved
     device names (``CON``, ``NUL``, ``COM1`` ...), matched case-insensitively on
-    each component's basename without its extension.
+    each component's basename without its extension. Backslash separators are
+    normalised before the check, so Windows-style traversal is rejected on POSIX
+    too.
     """
     root = Path(base).resolve()
     for part in parts:
@@ -269,11 +271,19 @@ def safe_path_join(base: Path, *parts: str | Path) -> Path:
         if not text or "\x00" in text:
             raise SecurityError("invalid path component", details={"part": text})
         path_part = Path(text)
+        # Backslashes are ordinary filename characters on POSIX, so a
+        # Windows-style ``..\..\x`` would otherwise look like a single safe
+        # component. Normalise before checking so the policy is identical on
+        # every platform.
+        normalised = PurePosixPath(text.replace("\\", "/"))
         if (
             path_part.is_absolute()
             or path_part.anchor
+            or normalised.is_absolute()
+            or normalised.anchor
             or _ABSOLUTE_RE.match(text)
             or ".." in path_part.parts
+            or ".." in normalised.parts
         ):
             raise SecurityError(
                 "absolute paths and parent traversal are not permitted",
