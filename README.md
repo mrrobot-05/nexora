@@ -4,7 +4,7 @@ Nexora is a local-first document question-answering service. It retrieves eviden
 
 **Verified status:** `658 passed, 4 skipped` on the full test suite, verified on 2026-11-30; real-inference answer quality has **41/48** case coverage from a merged Gemini run (`wrong_fact = 0`, `under_abstention = 0`) — this is not a clean 48-case real evaluation.
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white) ![Streamlit](https://img.shields.io/badge/Streamlit-legacy-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-658%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white) ![Streamlit](https://img.shields.io/badge/Streamlit-legacy-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-658%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (ruff, mypy, pytest and the SPA typecheck/build); no dynamic status badge is embedded here.
 
@@ -260,7 +260,7 @@ All document text is untrusted. The defence layers, in order:
 | React SPA (`web/`) | Vite + React + TypeScript + Tailwind UI for ask, documents, evaluation and traces; Vite proxies `/api` and `/health` in dev, and FastAPI serves `web/dist` at `/` when that directory exists |
 | Streamlit (legacy) | Legacy pure HTTP-client UI on `:8501`; no backend imports and no shelling out to `make` |
 | uv + Makefile | Reproducible environment and one-line task shortcuts |
-| ruff + mypy + pytest | CI-enforced style, typing and test gates; lint/typecheck are not inside pytest |
+| ruff + mypy + pytest + web build | CI-enforced style, typing, test and SPA typecheck/build gates; lint/typecheck are not inside pytest |
 
 ## Quickstart
 
