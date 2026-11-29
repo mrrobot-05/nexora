@@ -172,3 +172,48 @@ def test_security_headers_on_error_responses(cheap_api):
     assert response.status_code == 404
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Request-ID"]
+
+
+def test_html_document_gets_self_only_csp():
+    # The middleware sees the response content-type at http.response.start, so
+    # a real HTMLResponse is the narrowest way to pin the SPA document policy.
+    from fastapi.testclient import TestClient
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.responses import HTMLResponse
+    from starlette.routing import Route
+
+    from nexora.api.middleware import _CSP_DOCUMENT, SecurityHeadersMiddleware
+
+    async def spa_page(_request):
+        return HTMLResponse("<!doctype html><html><body>SPA</body></html>")
+
+    app = Starlette(
+        routes=[Route("/", spa_page)], middleware=[Middleware(SecurityHeadersMiddleware)]
+    )
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    csp = response.headers["content-security-policy"]
+    assert csp == _CSP_DOCUMENT
+    assert "script-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert "sandbox" not in csp
+    assert "default-src 'none'" not in csp
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_json_endpoints_keep_strict_csp(cheap_api):
+    client, _ = cheap_api
+    for path in ("/health", "/api/v1/system/info"):
+        response = client.get(path)
+        assert response.status_code in (200, 503)
+        assert response.headers["content-type"].startswith("application/json")
+        csp = response.headers["content-security-policy"]
+        assert "default-src 'none'" in csp
+        assert "sandbox" in csp
+        assert "script-src 'self'" not in csp

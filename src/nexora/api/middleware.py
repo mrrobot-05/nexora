@@ -27,6 +27,16 @@ logger = get_logger(__name__)
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,127}\Z")
 _RATE_LIMITED_PATHS = frozenset({"/api/v1/query", "/api/v1/documents"})
 _CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox"
+# HTML documents (the SPA and its client-side routes) need same-origin assets:
+# React sets inline ``style`` attributes, hence style-src's 'unsafe-inline';
+# scripts stay 'self' (no 'unsafe-inline' and no 'unsafe-eval'); and 'sandbox'
+# is omitted because it would need allow-scripts/allow-same-origin to run the
+# SPA at all, which would defeat its isolation for a same-origin document.
+_CSP_DOCUMENT = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+)
 _CSP_EXEMPT_PATHS = frozenset({"/docs", "/docs/", "/redoc", "/openapi.json"})
 
 
@@ -181,8 +191,13 @@ class SecurityHeadersMiddleware:
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["X-Frame-Options"] = "DENY"
                 headers["Referrer-Policy"] = "no-referrer"
+                # Swagger's own pages stay CSP-free: they load CDN assets and
+                # an inline bootstrap.  Everywhere else the CSP follows the
+                # response type, since one app serves both JSON and the SPA.
                 if str(scope.get("path", "")) not in _CSP_EXEMPT_PATHS:
-                    headers["Content-Security-Policy"] = _CSP
+                    content_type = headers.get("content-type", "").lower()
+                    csp = _CSP_DOCUMENT if content_type.startswith("text/html") else _CSP
+                    headers["Content-Security-Policy"] = csp
             await send(message)
 
         await self.app(scope, receive, send_with_headers)

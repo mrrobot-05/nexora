@@ -10,6 +10,7 @@ therefore observes every response, including early rejections.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
@@ -18,6 +19,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
+from starlette.responses import Response
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from nexora import __version__
 from nexora.api.deps import AppState, build_state, close_state
@@ -50,6 +54,52 @@ def _envelope(
         content={"error": {"code": code, "message": message, "details": details or {}}},
         headers=headers,
     )
+
+
+# Location of the built SPA. Resolved from this file so it does not depend on
+# the process' working directory: <repo>/web/dist. Tests may monkeypatch it.
+_WEB_DIST = Path(__file__).resolve().parents[3] / "web" / "dist"
+
+# Client-side routes owned by the SPA (see web/src/App.tsx). Only these get a
+# history fallback to index.html; other unknown paths keep the API's normal 404.
+_SPA_ROUTE_PREFIXES = ("ask", "documents", "evaluation", "traces")
+
+
+class SPAStaticFiles(StaticFiles):
+    """``StaticFiles(html=True)`` with SPA history fallback.
+
+    Starlette's HTML mode only serves ``index.html`` for directory URLs; a
+    client-side route such as ``/documents/abc`` would otherwise 404. This
+    subclass serves the same ``index.html`` for the SPA's routes while leaving
+    assets and unrelated unknown paths to return a genuine 404.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        if self._is_spa_route(path):
+            try:
+                response = await super().get_response(path, scope)
+            except StarletteHTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                return self._index_response(scope)
+            if response.status_code == 404:
+                return self._index_response(scope)
+            return response
+        return await super().get_response(path, scope)
+
+    @staticmethod
+    def _is_spa_route(path: str) -> bool:
+        candidate = Path(path)
+        if candidate.suffix:
+            return False
+        parts = candidate.parts  # handles both "/" and Windows "\\" separators
+        return bool(parts) and parts[0] in _SPA_ROUTE_PREFIXES
+
+    def _index_response(self, scope: Scope) -> Response:
+        full_path, stat_result = self.lookup_path("index.html")
+        if stat_result is None:
+            raise StarletteHTTPException(status_code=404)
+        return self.file_response(full_path, stat_result, scope)
 
 
 def create_app(
@@ -182,6 +232,12 @@ def create_app(
         logger.warning("evaluation router unavailable: %s", exc)
     else:
         app.include_router(evaluation_router)
+
+    # --- static SPA (registered last so API/docs/health keep priority) -------
+    web_dist = Path(_WEB_DIST)
+    if web_dist.is_dir():
+        app.mount("/", SPAStaticFiles(directory=str(web_dist), html=True), name="web")
+        logger.info("Serving web SPA from %s", web_dist)
 
     return app
 

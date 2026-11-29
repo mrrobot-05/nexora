@@ -6,6 +6,26 @@ seed script. The only entrypoint is `frontend/app.py`; the transport lives in
 `frontend/api_client.py`; pure formatting helpers live in
 `frontend/ui_helpers.py`.
 
+## Web SPA (`web/`)
+
+A React + Vite single-page app lives in `web/`. It has four pages — **Ask**,
+**Documents**, **Evaluation** and **Traces** — and calls the same FastAPI HTTP
+API; it never imports `nexora.*`.
+
+- **Development:** run `make dev` (API on `:8000`) and `make web-dev` (Vite on
+  `:5173`) in two terminals. Vite proxies `/api` and `/health` to
+  `http://127.0.0.1:8000`, so no CORS setup is needed.
+- **Build and serve:** run `make web-install` once, then `make web-build` to
+  produce `web/dist`. `create_app()` mounts that directory at `/` only when it
+  exists, so FastAPI serves the SPA and its assets on `:8000` alongside
+  `/health`, `/docs`, `/openapi.json` and `/api/*`. With no `web/dist` the API
+  starts normally and serves just the JSON endpoints.
+- **Requirements:** Node.js 20+ and npm for the SPA; neither is needed for the
+  Python API or its tests.
+
+The Streamlit app in `frontend/` remains the legacy client and is still
+supported. Everything below describes it.
+
 ## Running it
 
 ```bash

@@ -17,9 +17,9 @@ COMPOSE ?= docker compose
 
 .DEFAULT_GOAL := help
 
-.PHONY: help check-venv venv install dev ui test test-fast cov lint fmt \
-	typecheck eval ablation demo samples golden docker-build docker-up \
-	docker-down clean reset-data check doctor
+.PHONY: help check-venv venv install dev ui web-install web-dev web-build \
+	test test-fast cov lint fmt typecheck eval ablation demo samples golden \
+	docker-build docker-up docker-down clean reset-data check doctor
 
 help: ## Show this help (default target)
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -40,6 +40,15 @@ dev: check-venv ## Run the API with auto-reload on 127.0.0.1:8000
 
 ui: check-venv ## Run the Streamlit UI on 127.0.0.1:8501
 	PYTHONPATH=$(PYTHONPATH) "$(PY)" -m streamlit run frontend/app.py --server.port=8501 --server.address=127.0.0.1
+
+web-install: ## Install the web SPA dependencies in web/
+	cd web && npm install
+
+web-dev: ## Run the Vite dev server on 127.0.0.1:5173 (proxies /api and /health to :8000)
+	cd web && npm run dev
+
+web-build: ## Build the web SPA into web/dist (served by FastAPI at /)
+	cd web && npm run build
 
 test: check-venv ## Run the full pytest suite
 	PYTHONPATH=$(PYTHONPATH) "$(PY)" -m pytest -q
