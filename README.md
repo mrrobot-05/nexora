@@ -1,10 +1,10 @@
 # Nexora — Agentic RAG & Document Intelligence Platform
 
-Nexora is a local-first document question-answering service. It retrieves evidence from two incomparable scorers — local BGE dense vectors in Chroma and BM25 sparse tokens — and fuses their rankings with Reciprocal Rank Fusion instead of normalizing their scores. A LangGraph workflow grades the evidence, rewrites weak queries and retries retrieval, verifies every citation against the cited source chunk, repairs citation errors once, and abstains with a fixed message when the evidence does not support an answer. Instruction-like spans in the query, passage text and passage metadata are redacted before any model-visible prompt. It ships with a FastAPI service, a Streamlit UI and a 48-case golden set (see `data/eval/`); it runs offline with a deterministic hash embedding fallback and a mock LLM provider, and uses free-tier providers when keys are configured.
+Nexora is a local-first document question-answering service. It retrieves evidence from two incomparable scorers — local BGE dense vectors in Chroma and BM25 sparse tokens — and fuses their rankings with Reciprocal Rank Fusion instead of normalizing their scores. A LangGraph workflow grades the evidence, rewrites weak queries and retries retrieval, verifies every citation against the cited source chunk, repairs citation errors once, and abstains with a fixed message when the evidence does not support an answer. Instruction-like spans in the query, passage text and passage metadata are redacted before any model-visible prompt. It ships with a FastAPI service, a React SPA as the primary client, a legacy Streamlit UI and a 48-case golden set (see `data/eval/`); it runs offline with a deterministic hash embedding fallback and a mock LLM provider, and uses free-tier providers when keys are configured.
 
 **Verified status:** `658 passed, 4 skipped` on the full test suite, verified on 2026-11-30; real-inference answer quality has **41/48** case coverage from a merged Gemini run (`wrong_fact = 0`, `under_abstention = 0`) — this is not a clean 48-case real evaluation.
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-658%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white) ![Streamlit](https://img.shields.io/badge/Streamlit-legacy-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-658%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (ruff, mypy and pytest); no dynamic status badge is embedded here.
 
@@ -12,12 +12,12 @@ All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (
 
 | Layer | What is in the box |
 | --- | --- |
-| Stack | Python 3.11+, uv, GNU make, FastAPI, Streamlit |
+| Stack | Python 3.11+, uv, GNU make, FastAPI, React 19, TypeScript, Vite, Tailwind, Streamlit |
 | Retrieval | BGE `bge-small-en-v1.5` (384-d) dense + BM25 sparse, RRF `k=60`, 20+20 candidates → top 6; optional cross-encoder rerank (off by default) |
 | Workflow | LangGraph: parse → retrieve → screen → grade ⇄ rewrite → generate → validate ⇄ repair → finalize / abstain |
 | LLM | Gemini → OpenRouter → OpenCode → NVIDIA → deterministic mock; no paid APIs |
 | Storage | SQLite is the source of truth; Chroma and BM25 are rebuildable; LLM response cache is in-memory only |
-| UI | FastAPI on `:8000`, Streamlit on `:8501` as a pure HTTP client |
+| UI | React SPA served by FastAPI on `:8000` (Vite dev server on `:5173`), Streamlit `:8501` as the legacy client |
 | Verification | 658 tests passed / 4 skipped; 41/48 real-provider coverage; 48-case golden set (see `data/eval/`) |
 
 ## Contents
@@ -62,7 +62,8 @@ flowchart LR
     CHECK -->|"passed"| FIN["finalize"]; CHECK -->|"failed"| ABST
   end
   subgraph Serve
-    UI["Streamlit UI :8501"] --> API["FastAPI :8000"]
+    RSPA["React SPA (served by FastAPI)"] --> API["FastAPI :8000"]
+    S["Streamlit :8501 (legacy)"] --> API
   end
   API --> PQ --> Q; CH --> EMB; CH --> TOK; CH --> SQL
   VEC --> DEN; BM --> SPA; SQL --> FUSE; RER --> SCREEN
@@ -94,6 +95,7 @@ flowchart TD
 | `evaluation/` | Golden loader, pure metrics, async runner, ablation helpers |
 | `observability/` | Trace IDs, monotonic spans, JSON trace persistence |
 | `api/`, `frontend/` | FastAPI factory/routes/schemas; Streamlit app, typed HTTP client, formatting helpers |
+| `web/` | React SPA source (`src/pages`, `src/components`, `src/api.ts`), Vite/Tailwind config; `dist/` is built, not committed |
 
 All settings have defaults from `NEXORA_*` environment variables or a `.env` file, so the service starts with zero configuration (49 settings fields in the current build). Retrieval requests 20 dense and 20 sparse candidates, fuses them with RRF, and returns the first 6 hydrated chunks by default. If one retrieval leg raises, the other still answers and a warning is logged; only if both fail does the retriever raise `retrieval_failed`, and no chunks are ever fabricated. Each Chroma collection carries an embedding fingerprint: a mismatch (for example, switching from 384-d BGE to the hash backend) is detected at startup and the collection is rebuilt from SQLite rather than silently returning garbage neighbors. The authoritative contract is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -339,7 +341,7 @@ The response is a `QueryResponse` with the answer, numbered citations, heuristic
 
 That shape is the documented contract; exact answer text depends on the provider. The optional `degraded` flag defaults to `false` and is `true` when every real LLM provider failed and the answer came from the deterministic fallback — the UI warns that such an answer is not trustworthy. With the mock provider it is deterministic extractive text drawn from the retrieved passages. A live smoke test of this endpoint is recorded in [Testing and evaluation](#testing-and-evaluation).
 
-Upload a `.pdf`, `.docx`, `.txt`, `.md`, `.html` or `.htm` file (25 MB maximum) in the Documents tab or `POST /api/v1/documents`; duplicates are detected by SHA-256 and return HTTP 200 with `dedupe: true`. Each upload is chunked, embedded and indexed in both stores before its metadata row appears as `ready`. In the Ask tab, adjust `top_k`, restrict `doc_ids`, and read the answer with `[n]` chips, a confidence meter and a source expander showing `filename · page · section` plus the verbatim quote. Unresolvable markers are dropped and force abstention; `finalize` renumbers surviving markers to contiguous `1..n` in answer order. Ask about something outside the corpus to see the fixed abstention message with no citations and `confidence = 0.0`. The Trace expander loads `GET /api/v1/traces/{trace_id}` on demand, plots node durations and lists validation reasons; the graph node-to-span map is unchanged by evaluation, and the eval ranking is added under an additive `retrieval` key so UI/API shapes stay stable. The Streamlit app has three tabs — **Ask**, **Documents** (upload limits from `/system/info`, status table, confirmed delete, lazy chunk view) and **Evaluation** (start, poll, metric cards, per-case verdicts, JSON download). It never imports `nexora.*` and never runs `make`; see [docs/UI.md](docs/UI.md).
+The React SPA exposes the same flow across four pages — Ask, Documents, Evaluation and Traces; the Streamlit tabs described below are the legacy client. Upload a `.pdf`, `.docx`, `.txt`, `.md`, `.html` or `.htm` file (25 MB maximum) in the Documents tab or `POST /api/v1/documents`; duplicates are detected by SHA-256 and return HTTP 200 with `dedupe: true`. Each upload is chunked, embedded and indexed in both stores before its metadata row appears as `ready`. In the Ask tab, adjust `top_k`, restrict `doc_ids`, and read the answer with `[n]` chips, a confidence meter and a source expander showing `filename · page · section` plus the verbatim quote. Unresolvable markers are dropped and force abstention; `finalize` renumbers surviving markers to contiguous `1..n` in answer order. Ask about something outside the corpus to see the fixed abstention message with no citations and `confidence = 0.0`. The Trace expander loads `GET /api/v1/traces/{trace_id}` on demand, plots node durations and lists validation reasons; the graph node-to-span map is unchanged by evaluation, and the eval ranking is added under an additive `retrieval` key so UI/API shapes stay stable. The Streamlit app has three tabs — **Ask**, **Documents** (upload limits from `/system/info`, status table, confirmed delete, lazy chunk view) and **Evaluation** (start, poll, metric cards, per-case verdicts, JSON download). It never imports `nexora.*` and never runs `make`; see [docs/UI.md](docs/UI.md).
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -403,7 +405,8 @@ nexora/
 │   ├── validation/, graph/         citations, injection, policy; nodes, prompts, LangGraph
 │   ├── storage/, evaluation/       SQLite; golden loader, metrics, runner, ablation
 │   └── api/                        FastAPI app, routes, deps, schemas
-├── frontend/                       Streamlit app and typed HTTP client
+├── web/                            React SPA (Vite + React + TypeScript + Tailwind)
+├── frontend/                       Legacy Streamlit client and typed HTTP client
 ├── scripts/                        eval, ablation, golden builder, sample generator, doctor
 ├── tests/                          unit, integration, API and eval tests
 ├── data/samples/                   five fictional demo documents
