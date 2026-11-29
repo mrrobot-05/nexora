@@ -2,9 +2,9 @@
 
 Nexora is a local-first document question-answering service. It retrieves evidence from two incomparable scorers — local BGE dense vectors in Chroma and BM25 sparse tokens — and fuses their rankings with Reciprocal Rank Fusion instead of normalizing their scores. A LangGraph workflow grades the evidence, rewrites weak queries and retries retrieval, verifies every citation against the cited source chunk, repairs citation errors once, and abstains with a fixed message when the evidence does not support an answer. Instruction-like spans in the query, passage text and passage metadata are redacted before any model-visible prompt. It ships with a FastAPI service, a Streamlit UI and a 48-case golden set (see `data/eval/`); it runs offline with a deterministic hash embedding fallback and a mock LLM provider, and uses free-tier providers when keys are configured.
 
-**Verified status:** `648 passed, 4 skipped` on the full test suite, verified on 2026-11-26; real-inference answer quality has **41/48** case coverage from a merged Gemini run (`wrong_fact = 0`, `under_abstention = 0`) — this is not a clean 48-case real evaluation.
+**Verified status:** `658 passed, 4 skipped` on the full test suite, verified on 2026-11-30; real-inference answer quality has **41/48** case coverage from a merged Gemini run (`wrong_fact = 0`, `under_abstention = 0`) — this is not a clean 48-case real evaluation.
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-648%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-658%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (ruff, mypy and pytest); no dynamic status badge is embedded here.
 
@@ -18,7 +18,7 @@ All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (
 | LLM | Gemini → OpenRouter → OpenCode → NVIDIA → deterministic mock; no paid APIs |
 | Storage | SQLite is the source of truth; Chroma and BM25 are rebuildable; LLM response cache is in-memory only |
 | UI | FastAPI on `:8000`, Streamlit on `:8501` as a pure HTTP client |
-| Verification | 648 tests passed / 4 skipped; 41/48 real-provider coverage; 48-case golden set (see `data/eval/`) |
+| Verification | 658 tests passed / 4 skipped; 41/48 real-provider coverage; 48-case golden set (see `data/eval/`) |
 
 ## Contents
 
@@ -208,6 +208,10 @@ On those 39 ids, 26 answered / 13 abstained became 32 / 7; q044 and q045 were ad
 
 ![Nexora SPA grounded answer](docs/assets/demo/spa/ask-answer.png)
 
+![Nexora demo](docs/assets/demo/spa/demo.gif)
+
+65 frames, 1100×688, ~12 s, 0.8 MB.
+
 | Asked / answered | Corpus / evaluation | Evidence |
 | --- | --- | --- |
 | [Grounded answer](docs/assets/demo/spa/ask-answer.png) — the 30-day refund answer with its verified citation | [Documents](docs/assets/demo/spa/documents.png) — five ready documents and 30 chunks | [Sources drawer](docs/assets/demo/spa/ask-sources.png) — the cited passage and verbatim quote |
@@ -216,6 +220,8 @@ On those 39 ids, 26 answered / 13 abstained became 32 / 7; q044 and q045 were ad
 [Watch the SPA walkthrough (spa-demo.webm)](docs/assets/demo/spa/spa-demo.webm) — VP9, 1440×900, ~31 s, ~4.5 MB. It is webm to keep the file small; `ffmpeg -i spa-demo.webm -c:v libx264 -pix_fmt yuv420p demo.mp4` converts it to MP4.
 
 Frame-by-frame captions: [docs/assets/demo/CAPTIONS.md](docs/assets/demo/CAPTIONS.md). Validation method and limits: [docs/MCP_TESTING.md](docs/MCP_TESTING.md).
+
+[Technical report (PDF)](docs/report/Nexora-Technical-Report.pdf) · [print source](docs/report/report.html).
 
 ## Security and trust
 
@@ -249,7 +255,8 @@ All document text is untrusted. The defence layers, in order:
 | sentence-transformers BGE | Local 384-d embeddings with no per-query API cost or key; hash fallback needs no download |
 | cross-encoder/ms-marco-MiniLM-L-6-v2 | Measured, opt-in rerank pass; off by default for CPU latency |
 | SQLite | Source of truth for chunks, documents, traces and eval runs; deterministic joins and provenance |
-| Streamlit | Pure HTTP-client UI; no backend imports and no shelling out to `make` |
+| React SPA (`web/`) | Vite + React + TypeScript + Tailwind UI for ask, documents, evaluation and traces; Vite proxies `/api` and `/health` in dev, and FastAPI serves `web/dist` at `/` when that directory exists |
+| Streamlit (legacy) | Legacy pure HTTP-client UI on `:8501`; no backend imports and no shelling out to `make` |
 | uv + Makefile | Reproducible environment and one-line task shortcuts |
 | ruff + mypy + pytest | CI-enforced style, typing and test gates; lint/typecheck are not inside pytest |
 
@@ -351,7 +358,7 @@ Full request/response shapes, status codes, error envelope and security headers 
 ## Testing and evaluation
 
 ```bash
-make test       # full suite; 648 passed, 4 skipped in the verification run
+make test       # full suite; 658 passed, 4 skipped in the verification run
 make test-fast  # pytest -m "not slow"
 make cov        # coverage report for src/nexora
 make eval       # golden-set evaluation via the compiled graph
@@ -362,7 +369,7 @@ make ablation   # dense vs sparse vs hybrid retrieval study
 $env:PYTHONPATH='src'; .\.venv\Scripts\python.exe -m pytest -q; .\.venv\Scripts\python.exe scripts/run_eval.py --provider mock --limit 48; .\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend sentence_transformers
 ```
 
-`648 passed, 4 skipped` means the full `pytest -q` suite passed with four intentionally skipped cases and zero failures; this was the last full test run (2026-11-26), a local run, not a dynamic CI badge. Lint (`ruff check` and `ruff format --check`) and type checking (`mypy src`) are separate hard CI steps, not inside pytest; `make check` runs lint, typecheck and tests locally in the same order. The suite runs entirely offline with the hash embedder and mock provider; the `test` environment uses a deliberately large rate-limit bucket for deterministic results. Slow, `network` and `integration` markers exist for cases that need real models. Four test layers: unit (`test_config.py`, `test_bm25.py`, `test_embeddings.py`, `test_citations.py`, `test_injection.py`, `test_eval_metrics.py`, `test_llm_router.py`, `test_llm_providers.py`, `test_security.py`, `test_logging.py`, `test_tracing.py`); integration (`test_ingestion_pipeline.py`, `test_indexing_integration.py`, `test_hybrid_retrieval.py`, `test_graph_integration.py`, `test_golden_dataset.py`, `test_storage.py`); API and UI (`test_api_query.py`, `test_api_documents.py`, `test_api_security.py`, `test_api_evaluation.py`, `test_api_system.py`, `test_api_openapi.py`, `test_api_client.py`, `test_ui_helpers.py`); evaluation and tooling (`test_eval_cli.py`, `test_eval_runner.py`, `test_eval_ablation.py`, `test_eval_dataset.py`, `test_tooling.py`, plus graph node/workflow tests). See [CONTRIBUTING.md](CONTRIBUTING.md).
+`658 passed, 4 skipped` means the full `pytest -q` suite passed with four intentionally skipped cases and zero failures; this was the last full test run (2026-11-30), a local run, not a dynamic CI badge. Lint (`ruff check` and `ruff format --check`) and type checking (`mypy src`) are separate hard CI steps, not inside pytest; `make check` runs lint, typecheck and tests locally in the same order. The suite runs entirely offline with the hash embedder and mock provider; the `test` environment uses a deliberately large rate-limit bucket for deterministic results. Slow, `network` and `integration` markers exist for cases that need real models. Four test layers: unit (`test_config.py`, `test_bm25.py`, `test_embeddings.py`, `test_citations.py`, `test_injection.py`, `test_eval_metrics.py`, `test_llm_router.py`, `test_llm_providers.py`, `test_security.py`, `test_logging.py`, `test_tracing.py`); integration (`test_ingestion_pipeline.py`, `test_indexing_integration.py`, `test_hybrid_retrieval.py`, `test_graph_integration.py`, `test_golden_dataset.py`, `test_storage.py`); API and UI (`test_api_query.py`, `test_api_documents.py`, `test_api_security.py`, `test_api_evaluation.py`, `test_api_system.py`, `test_api_openapi.py`, `test_api_client.py`, `test_ui_helpers.py`); evaluation and tooling (`test_eval_cli.py`, `test_eval_runner.py`, `test_eval_ablation.py`, `test_eval_dataset.py`, `test_tooling.py`, plus graph node/workflow tests). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Verification run detail: `python scripts/dev_check.py` → `RESULT: PASS (7/7 checks, 0 warning(s))` with 30/30 packages installed and 49 settings fields; a local uvicorn smoke test returned `GET /health` 200 with 5 documents, 30 chunks, BGE embedder and only `mock` available, and `POST /api/v1/query` 200 with 3 verified citations, `confidence = 0.7201`, `abstained = false`, a trace ID and `latency_ms = 553.2114`; the BGE model is cached at `~/.cache/huggingface/hub/models--BAAI--bge-small-en-v1.5` (128.3 MB) and the mock eval report is `reports/eval_20261124T145837018904Z.json`. Container builds and behaviour on scanned PDFs were deliberately not verified in this environment.
 

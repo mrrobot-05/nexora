@@ -37,8 +37,16 @@ Start with the [project README](../README.md) for a 60-second tour. This index m
 | File | Purpose |
 | --- | --- |
 | [API.md](API.md) | HTTP endpoints, request/response shapes, error envelope and security headers |
-| [UI.md](UI.md) | Streamlit tabs, state model, HTTP-client transport and theming risk |
+| [UI.md](UI.md) | React SPA in `web/` and legacy Streamlit client: views, HTTP-client transport and theming risk |
 | [FAQ.md](FAQ.md) | Short answers to reviewer questions with pointers to the owning document or code |
 | [SECURITY.md](../SECURITY.md) | Vulnerability reporting policy |
 | [CORPUS.md](CORPUS.md) | Deterministic five-document demo corpus and how the golden set is derived |
 | [LLM_PROVIDERS.md](LLM_PROVIDERS.md) | Provider keys, models, free-tier limits and fallthrough order |
+| [MCP_TESTING.md](MCP_TESTING.md) | Browser E2E validation: what was tested, evidence, what is not covered |
+
+## Report
+
+| File | Purpose |
+| --- | --- |
+| [report/Nexora-Technical-Report.pdf](report/Nexora-Technical-Report.pdf) | 26-page technical report |
+| [report/report.html](report/report.html) | Its print-ready source |

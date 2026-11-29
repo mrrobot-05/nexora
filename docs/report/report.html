@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nexora — Technical Report</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+
+  :root { --accent: #0f766e; --ink: #141414; --muted: #555; --line: #c8d2d0; --wash: #f2f7f6; }
+
+  html { background: #fff; }
+  body {
+    color: var(--ink);
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    margin: 0 auto;
+    max-width: 52rem;
+    padding: 1.5rem 1.25rem 4rem;
+  }
+  h1, h2, h3, h4 { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--accent); font-weight: 600; line-height: 1.2; }
+  h1 { font-size: 25pt; margin: 0 0 0.4rem; }
+  h2 { font-size: 16pt; margin: 0 0 0.9rem; border-bottom: 2px solid var(--accent); padding-bottom: 0.3rem; break-before: page; }
+  h3 { font-size: 11.5pt; margin: 1.35rem 0 0.45rem; }
+  h4 { font-size: 10.5pt; margin: 1rem 0 0.3rem; }
+  p { margin: 0 0 0.7rem; orphans: 2; widows: 2; }
+  ul, ol { margin: 0 0 0.75rem; padding-left: 1.35rem; }
+  li { margin-bottom: 0.3rem; }
+  a { color: var(--accent); }
+  img { max-width: 100%; height: auto; }
+  code, .mono { font-family: "Consolas", "SFMono-Regular", monospace; font-size: 9pt; }
+  code { background: var(--wash); padding: 0.05rem 0.2rem; border-radius: 2px; }
+  pre { background: var(--wash); border-left: 3px solid var(--accent); padding: 0.6rem 0.75rem; overflow-x: auto; font-size: 8.8pt; line-height: 1.35; margin: 0 0 0.85rem; break-inside: avoid; }
+  pre code { background: none; padding: 0; }
+  blockquote { margin: 0 0 0.8rem; padding-left: 0.8rem; border-left: 3px solid var(--line); color: var(--muted); }
+
+  .cover { break-after: page; }
+  .cover .kicker { font-family: "Segoe UI", system-ui, sans-serif; color: var(--muted); letter-spacing: 0.14em; text-transform: uppercase; font-size: 8.5pt; margin-bottom: 1.6rem; }
+  .cover .subtitle { font-family: "Segoe UI", system-ui, sans-serif; font-size: 13pt; color: #333; margin-bottom: 1.2rem; }
+  .cover .scope { font-size: 11pt; max-width: 38rem; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 0.8rem 0; }
+  .cover .provenance { color: var(--muted); font-size: 9.5pt; margin-top: 2.2rem; }
+  .cover .date { font-family: "Segoe UI", system-ui, sans-serif; font-size: 10pt; margin-top: 0.6rem; }
+  .stats { display: flex; gap: 1rem; margin-top: 20rem; padding-top: 1rem; border-top: 1px solid var(--line); break-inside: avoid; }
+  .stat { flex: 1 1 0; min-width: 0; }
+  .stat .value { font-family: "Segoe UI", system-ui, sans-serif; font-size: 18pt; font-weight: 600; line-height: 1.15; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .stat .unit { font-size: 9.5pt; font-weight: 500; }
+  .stat .label { font-family: "Segoe UI", system-ui, sans-serif; font-size: 8.5pt; color: var(--muted); margin-top: 0.35rem; }
+
+  .lead { font-size: 11pt; }
+  .small { font-size: 9pt; color: var(--muted); }
+  .callout { background: var(--wash); border-left: 3px solid var(--accent); padding: 0.55rem 0.8rem; margin: 0.75rem 0 1rem; break-inside: avoid; }
+  .callout p:last-child { margin-bottom: 0; }
+  .warn { border-left-color: #a16207; background: #fbf6ec; }
+
+  table { width: 100%; max-width: 100%; table-layout: auto; border-collapse: collapse; margin: 0.55rem 0 1rem; font-size: 9.3pt; break-inside: avoid; }
+  caption { text-align: left; font-family: "Segoe UI", system-ui, sans-serif; font-size: 9pt; color: var(--muted); margin-bottom: 0.35rem; }
+  th, td { border: 1px solid var(--line); padding: 0.32rem 0.42rem; text-align: left; vertical-align: top; }
+  th { background: var(--wash); font-family: "Segoe UI", system-ui, sans-serif; font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: "Consolas", monospace; }
+  tr { break-inside: avoid; }
+  thead { display: table-header-group; }
+
+  figure { margin: 0.8rem 0 1.2rem; break-inside: avoid; text-align: center; }
+  figure svg { display: block; margin: 0 auto; width: 100%; max-width: 100%; height: auto; }
+  figure img { display: block; margin: 0 auto; width: 100%; height: auto; border: 1px solid var(--line); }
+  figcaption { font-family: "Segoe UI", system-ui, sans-serif; font-size: 8.6pt; color: var(--muted); margin-top: 0.4rem; text-align: left; }
+  .svgbox { border: 1px solid var(--line); background: #fff; padding: 0.35rem; }
+  .svgbox svg { width: 100%; max-width: 100%; }
+
+  .figlist li { break-inside: avoid; }
+  .divider { border: 0; border-top: 1px solid var(--line); margin: 1.2rem 0; }
+
+  @media print {
+    body { max-width: none; padding: 0; font-size: 10.5pt; }
+    h2 { break-before: page; }
+    h3, h4 { break-after: avoid; }
+    figure, table, pre, .callout { break-inside: avoid; }
+    figure svg { width: 100%; max-width: 100%; }
+    figure img { width: 100%; max-width: 100%; }
+    table { width: 100%; max-width: 100%; table-layout: auto; }
+    a { color: var(--ink); text-decoration: none; }
+    .cover .provenance { margin-top: 1rem; }
+  }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="kicker">Technical report · local-first document intelligence</div>
+  <h1>Nexora</h1>
+  <div class="subtitle">Agentic retrieval-augmented question answering with verified citations and fail-closed abstention</div>
+  <p class="scope">Scope: the architecture, retrieval stack, LangGraph workflow, trust layer, evaluation methodology and measured results of the Nexora service, as documented in the repository.</p>
+  <p class="date">Report date: 2026-11-30 — measurements current as of the last documented verification run.</p>
+  <p class="provenance">Generated from the repository documents: <code>README.md</code>, <code>docs/ARCHITECTURE.md</code>, <code>docs/WORKFLOW.md</code>, <code>docs/RETRIEVAL.md</code>, <code>docs/VALIDATION.md</code>, <code>docs/EVALUATION.md</code>, <code>docs/BENCHMARKS.md</code>, <code>docs/RESULTS.md</code>, <code>docs/RESULTS_LLM.md</code> (final merged section), <code>docs/RESULTS_RERANK.md</code>, <code>docs/DECISIONS.md</code>, <code>docs/MCP_TESTING.md</code>, <code>docs/API.md</code> and <code>docs/UI.md</code>. No metric in this report was recomputed; values are reproduced verbatim from those documents. Raw machine-readable reports live in <code>reports/</code> (git-ignored).</p>
+  <p class="provenance">Limitations stated up front: v1 is single-user, with no authentication, authorization or multi-tenancy; there is no OCR and no token streaming; the optional reranker is off by default; the container definitions were not built on this host; and real answer-quality coverage is partial at 41/48, not a clean real-inference run.</p>
+  <div class="stats">
+    <div class="stat"><div class="value">658 <span class="unit">passed / 4 skipped</span></div><div class="label">test suite</div></div>
+    <div class="stat"><div class="value">41 / 48</div><div class="label">real-provider coverage</div></div>
+    <div class="stat"><div class="value">0.5799</div><div class="label">hybrid recall@1</div></div>
+    <div class="stat"><div class="value">26</div><div class="label">pages, this report</div></div>
+  </div>
+</section>
+
+<h2>Executive summary</h2>
+<p class="lead">Nexora is a local-first document question-answering service. It retrieves evidence from two incomparable scorers — local BGE dense vectors in Chroma and BM25 sparse tokens — and fuses their rankings with Reciprocal Rank Fusion instead of normalizing their scores. A LangGraph workflow grades the evidence, rewrites weak queries and retries retrieval, verifies every citation against the cited source chunk, repairs citation errors once, and abstains with a fixed message when the evidence does not support an answer. Instruction-like spans in the query, passage text and passage metadata are redacted before any model-visible prompt.</p>
+<p>Verified status from the source documents: <strong>658 passed, 4 skipped</strong> on the full test suite (verified 2026-11-30). Real-inference answer quality has <strong>41/48</strong> case coverage from a merged Gemini run, with <code>wrong_fact = 0</code> and <code>under_abstention = 0</code>. This is explicitly <em>not</em> a clean 48-case real evaluation: the remaining seven cases were blocked by upstream Gemini HTTP 503 responses.</p>
+
+<table>
+  <caption>Table 1 — Key figures (verbatim from the source documents)</caption>
+  <thead><tr><th>Area</th><th>Figure</th><th>Context</th></tr></thead>
+  <tbody>
+    <tr><td>Full test suite</td><td class="num">658 passed, 4 skipped</td><td>Last full local run, 2026-11-30; zero failures</td></tr>
+    <tr><td>Hybrid retrieval (BGE)</td><td class="num">recall@1 0.5799 · recall@5 0.9010 · MRR 0.7658 · nDCG@10 0.8214</td><td>Means over 48 scored cases; <code>n_scored = 48</code></td></tr>
+    <tr><td>Optional rerank</td><td class="num">MRR 0.7658 → 0.8012 (+0.0354)</td><td>Recall@5 0.9010 → 0.9340; recall@3 0.8472 → 0.8333</td></tr>
+    <tr><td>Real-provider coverage</td><td class="num">41/48</td><td>Merged Gemini rows; <code>wrong_fact = 0</code>, <code>under_abstention = 0</code>; seven cases blocked by upstream 503s</td></tr>
+    <tr><td>Like-for-like answer quality</td><td class="num">faithfulness 0.6709 → 0.8333 · abstention_accuracy 0.7692 → 0.9231</td><td>39 shared ids, baseline versus merged set</td></tr>
+    <tr><td>Rerank stage latency</td><td class="num">651–930 ms/query</td><td>CPU study runs; therefore rerank is opt-in and off by default</td></tr>
+  </tbody>
+</table>
+<p class="small">Retrieval numbers are model-independent: the ablation and rerank studies call no LLM. Mock end-to-end numbers validate the evaluation harness, not answer quality.</p>
+
+<h2>Problem and motivation</h2>
+<p>A local document question-answering service has to solve three different problems at once. First, the evidence lives in text that was written for people, not for retrieval: paraphrases, list-style answers and precise numbers all appear in the same corpus. No single retrieval signal is reliable across those cases. Second, an LLM asked to answer from a pile of passages will produce fluent text that is not necessarily grounded; a plausible sentence with a wrong number is worse than an honest refusal. Third, documents are untrusted input: a passage can contain imperative text that tries to redirect the model.</p>
+<p>Nexora's answer to the first problem is <strong>hybrid retrieval</strong>. Dense vectors capture paraphrase-level similarity; BM25 captures exact lexical matches and rare tokens. The two scores are not comparable — cosine similarity is bounded while BM25 is unbounded and often negative — so the system fuses <em>ranks</em> with Reciprocal Rank Fusion rather than normalizing scores. The measured consequence is visible in the ablation: with real BGE, hybrid MRR is 0.7658 against 0.6834 dense and 0.6980 sparse, and hybrid recall@1 is 0.5799 against 0.4497 and 0.4861. Fusion is not an oracle — at recall@5 hybrid is 0.9010 against dense 0.8993 — but it avoids the worst outliers on average.</p>
+<p>The answer to the second and third problems is an <strong>agentic loop</strong> rather than a single LLM call. A single call cannot grade its own evidence, retry a weak query, verify a quote against the exact cited chunk, repair a broken marker, or decide to abstain. The compiled workflow does all of these as typed state transitions with explicit loop budgets and a terminal abstain node. Screening and redaction happen <em>before</em> any model-visible prompt, so grade, rewrite, generate and repair never see matched instruction text.</p>
+<div class="callout"><p><strong>Design stance.</strong> It is better to say "I don't have enough reliable evidence in the provided documents to answer that." than to hallucinate with fabricated citations. Confidence is a capped heuristic, not a calibrated probability.</p></div>
+
+<h2>System architecture</h2>
+<p>The authoritative contract is <code>docs/ARCHITECTURE.md</code>. Ingestion writes to SQLite as the source of truth; Chroma vectors and the BM25 artifact are derived, rebuildable indexes. Query handling passes through the compiled LangGraph workflow and is served by FastAPI; the Streamlit UI and the web SPA are pure HTTP clients.</p>
+<figure>
+  <div class="svgbox">
+  <svg viewBox="0 0 1000 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Nexora end-to-end architecture: ingest, chunk, embed and index, hybrid retrieval, rerank, LangGraph workflow, validation, API and UI">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0f766e"/></marker>
+      <style>
+        .b { fill: #f2f7f6; stroke: #0f766e; stroke-width: 1.3; }
+        .w { fill: #fff; stroke: #0f766e; stroke-width: 1.3; }
+        .t { font-family: 'Segoe UI', sans-serif; font-size: 12px; fill: #141414; text-anchor: middle; }
+        .s { font-family: 'Segoe UI', sans-serif; font-size: 10px; fill: #555; text-anchor: middle; }
+        .l { stroke: #0f766e; stroke-width: 1.4; fill: none; marker-end: url(#ar); }
+        .h { font-family: 'Segoe UI', sans-serif; font-size: 11px; font-weight: 600; fill: #0f766e; }
+      </style>
+    </defs>
+    <text x="16" y="22" class="h">INGEST → INDEX</text>
+    <rect class="b" x="16" y="32" width="196" height="44" rx="5"/><text class="t" x="114" y="50">PDF / DOCX / MD /</text><text class="t" x="114" y="66">HTML / TXT</text>
+    <line class="l" x1="212" y1="54" x2="246" y2="54"/>
+    <rect class="b" x="248" y="32" width="176" height="44" rx="5"/><text class="t" x="336" y="58">path safety + validation</text>
+    <line class="l" x1="424" y1="54" x2="458" y2="54"/>
+    <rect class="b" x="460" y="32" width="214" height="44" rx="5"/><text class="t" x="567" y="50">token chunker:</text><text class="t" x="567" y="66">800 / 120 overlap</text>
+    <line class="l" x1="567" y1="76" x2="567" y2="104"/>
+    <rect class="w" x="16" y="108" width="248" height="44" rx="5"/><text class="t" x="140" y="126">BGE embeddings</text><text class="s" x="140" y="142">or hash fallback · 384-d</text>
+    <rect class="w" x="300" y="108" width="170" height="44" rx="5"/><text class="t" x="385" y="134">BM25 tokens</text>
+    <rect class="w" x="506" y="108" width="196" height="44" rx="5"/><text class="t" x="604" y="126">SQLite: source of truth</text><text class="s" x="604" y="142">documents · chunks · traces</text>
+    <line class="l" x1="460" y1="130" x2="300" y2="130"/>
+    <line class="l" x1="567" y1="152" x2="604" y2="152"/>
+
+    <text x="16" y="196" class="h">RETRIEVE → FUSE</text>
+    <rect class="b" x="16" y="206" width="216" height="42" rx="5"/><text class="t" x="124" y="232">Chroma vectors</text>
+    <rect class="b" x="300" y="206" width="170" height="42" rx="5"/><text class="t" x="385" y="232">BM25 index</text>
+    <line class="l" x1="140" y1="152" x2="140" y2="206"/>
+    <line class="l" x1="385" y1="152" x2="385" y2="206"/>
+    <rect class="w" x="16" y="290" width="216" height="42" rx="5"/><text class="t" x="124" y="316">dense leg: top 20</text>
+    <rect class="w" x="300" y="290" width="170" height="42" rx="5"/><text class="t" x="385" y="316">sparse leg: top 20</text>
+    <line class="l" x1="124" y1="248" x2="124" y2="290"/>
+    <line class="l" x1="385" y1="248" x2="385" y2="290"/>
+    <rect class="b" x="506" y="290" width="196" height="42" rx="5"/><text class="t" x="604" y="308">RRF fusion: k=60</text><text class="s" x="604" y="324">rank-based, deterministic</text>
+    <line class="l" x1="232" y1="311" x2="506" y2="311"/>
+    <line class="l" x1="470" y1="311" x2="506" y2="311"/>
+    <line class="l" x1="604" y1="152" x2="604" y2="290"/>
+    <rect class="w" x="736" y="290" width="248" height="42" rx="5"/><text class="t" x="860" y="308">optional cross-encoder rerank</text><text class="s" x="860" y="324">off by default</text>
+    <line class="l" x1="702" y1="311" x2="736" y2="311"/>
+
+    <text x="16" y="374" class="h">LANGGRAPH WORKFLOW → VALIDATION</text>
+    <rect class="b" x="16" y="384" width="196" height="50" rx="5"/><text class="t" x="114" y="402">parse_query: redact query</text><text class="t" x="114" y="420">screen_passages:</text><text class="s" x="114" y="434">redact passages</text>
+    <rect class="b" x="248" y="384" width="170" height="50" rx="5"/><text class="t" x="333" y="402">grade ⇄ rewrite</text><text class="s" x="333" y="420">evidence gates</text>
+    <rect class="b" x="454" y="384" width="186" height="50" rx="5"/><text class="t" x="547" y="402">build_context</text><text class="t" x="547" y="420">generate</text>
+    <rect class="b" x="676" y="384" width="180" height="50" rx="5"/><text class="t" x="766" y="402">validate_citations</text><text class="t" x="766" y="420">⇄ repair</text>
+    <rect class="w" x="892" y="384" width="92" height="50" rx="5"/><text class="t" x="938" y="402">finalize /</text><text class="t" x="938" y="420">abstain</text>
+    <line class="l" x1="860" y1="332" x2="860" y2="384"/>
+    <line class="l" x1="212" y1="409" x2="248" y2="409"/>
+    <line class="l" x1="418" y1="409" x2="454" y2="409"/>
+    <line class="l" x1="640" y1="409" x2="676" y2="409"/>
+    <line class="l" x1="856" y1="409" x2="892" y2="409"/>
+
+    <text x="16" y="474" class="h">SERVE</text>
+    <rect class="w" x="16" y="484" width="196" height="42" rx="5"/><text class="t" x="114" y="510">Streamlit UI :8501</text>
+    <rect class="w" x="248" y="484" width="196" height="42" rx="5"/><text class="t" x="346" y="510">FastAPI :8000</text>
+    <rect class="w" x="480" y="484" width="216" height="42" rx="5"/><text class="t" x="588" y="500">LLM router: gemini → openrouter</text><text class="s" x="588" y="516">→ opencode → nvidia → mock</text>
+    <line class="l" x1="212" y1="505" x2="248" y2="505"/>
+    <line class="l" x1="114" y1="484" x2="114" y2="434"/>
+    <line class="l" x1="938" y1="434" x2="346" y2="484"/>
+  </svg>
+  </div>
+  <figcaption>Figure 1 — End-to-end architecture. Stage names and labels follow <code>docs/ARCHITECTURE.md</code> §1 and the compiled-flow labels in <code>README.md</code>. SQLite is the source of truth; Chroma and BM25 are rebuildable. The web SPA on <code>:5173</code> uses the same API alongside the legacy Streamlit client on <code>:8501</code>.</figcaption>
+</figure>
+<p>Data residency: all indexes, uploads, caches and the SQLite DB live under <code>settings.data_dir</code> (<code>data</code> by default). No network call is required to run the system except optional LLM providers; the <code>mock</code> provider makes the system fully offline. Each Chroma collection carries an embedding fingerprint; a mismatch is detected at startup and the collection is rebuilt from SQLite rather than silently returning garbage neighbors. If one retrieval leg raises, the other still answers and a warning is logged; only if both fail does the retriever raise <code>retrieval_failed</code>, and no chunks are ever fabricated.</p>
+
+<h2>Technology stack</h2>
+<table>
+  <caption>Table 2 — Technology, role and reason (from <code>README.md</code> and <code>docs/ARCHITECTURE.md</code>)</caption>
+  <thead><tr><th>Technology</th><th>Role</th><th>Why chosen</th></tr></thead>
+  <tbody>
+    <tr><td>Python 3.12.14 (3.11+)</td><td>Ingestion, graph, API, UI and evaluation tooling</td><td>Single language keeps the RAG pipeline debuggable; no service mesh</td></tr>
+    <tr><td>FastAPI</td><td>Only backend entrypoint on <code>:8000</code></td><td>Typed HTTP contract, OpenAPI schema and Pydantic request/response validation</td></tr>
+    <tr><td>LangGraph</td><td>Compiled workflow with grade ⇄ rewrite and validate ⇄ repair</td><td>Explicit state machine and terminal abstention</td></tr>
+    <tr><td>Chroma + rank-bm25</td><td>Dense vectors and sparse postings; both rebuildable from SQLite</td><td>Two incomparable retrieval legs</td></tr>
+    <tr><td>sentence-transformers BGE (<code>BAAI/bge-small-en-v1.5</code>, 384-d)</td><td>Local embeddings</td><td>No per-query API cost or key; hash fallback needs no download</td></tr>
+    <tr><td><code>cross-encoder/ms-marco-MiniLM-L-6-v2</code></td><td>Measured, opt-in rerank pass</td><td>Real quality gain, but CPU latency keeps it off by default</td></tr>
+    <tr><td>SQLite</td><td>Source of truth for chunks, documents, traces and eval runs</td><td>Deterministic joins and provenance; parameterized SQL only</td></tr>
+    <tr><td>Streamlit + React/Vite SPA</td><td>Legacy client on <code>:8501</code> and SPA on <code>:5173</code></td><td>Both are pure HTTP clients; no backend imports</td></tr>
+    <tr><td>uv + Makefile</td><td>Environment and one-line task shortcuts</td><td>Reproducible setup; <code>make check</code> runs lint, typecheck and tests in order</td></tr>
+    <tr><td>ruff + mypy + pytest</td><td>CI-enforced style, typing and tests</td><td>Lint and typecheck are hard CI steps separate from pytest</td></tr>
+  </tbody>
+</table>
+
+<h2>Ingestion and chunking</h2>
+<p>Upload validation is the first trust boundary. Allowed formats are <code>.pdf</code>, <code>.docx</code>, <code>.txt</code>, <code>.md</code>, <code>.html</code> and <code>.htm</code>; extensions are checked after filename sanitization (basename only, control characters stripped), and content sniffing (magic bytes) must agree with the declared extension. The size cap is <strong>25 MB</strong>; oversized files are rejected with 413, wrong extension or magic-byte mismatch with 415, empty files with 422. Other archives are rejected. Files with an identical <strong>SHA-256</strong> digest are deduplicated: a repeat upload returns HTTP 200 with <code>dedupe: true</code> and no new chunks.</p>
+<p>Loaders use PyMuPDF for PDFs, python-docx for DOCX, BeautifulSoup for HTML and plain text for TXT/MD. The normalized output is a <code>LoadedDocument</code> of <code>PageContent</code> sections, which the token-aware chunker splits with <strong>800 tokens</strong> per chunk and <strong>120 tokens</strong> of overlap; chunks below <code>NEXORA_MIN_CHUNK_CHARS</code> (default 40) are dropped. Each chunk carries stable <code>chunk_id</code>, provenance (<code>doc_id</code>, <code>page</code>, <code>section</code>, <code>chunk_index</code>, <code>token_count</code>) and no embedding field: vectors live in the indexing layer keyed by <code>chunk_id</code>.</p>
+<p>The ingestion service embeds locally, upserts into Chroma and BM25, and writes <code>DocumentMeta</code> and <code>Chunk</code> rows to SQLite before a document is reported as <code>ready</code>. All writes resolve under <code>settings.data_dir</code>; path traversal is rejected. The embedding backend can be <code>sentence_transformers</code>, deterministic <code>hash</code> (word tokens plus character 3-grams, BLAKE2b, L2-normalized) or <code>auto</code> (cached BGE, falling back to hash). BGE prepends its retrieval instruction to queries only. The golden set is derived from five fictional sample documents through the real ingestion pipeline, yielding 30 chunks; chunk-id drift after a chunker, tokenizer or loader change requires regeneration with <code>scripts/build_golden.py</code>.</p>
+<div class="callout warn"><p><strong>Residual upload risk.</strong> Sniffing reads only the first 4 KB; a polyglot file with a later payload can pass, and ingestion parsers remain a separate trust boundary.</p></div>
+
+<h2>Retrieval</h2>
+<h3>Two legs and rank fusion</h3>
+<p>The dense leg embeds the query with the same embedder instance used at index time and requests <code>NEXORA_DENSE_TOP_K</code> (<strong>20</strong>) candidates from the Chroma collection in cosine space, converting <code>1 - cosine_distance</code> to a higher-is-better similarity. The sparse leg requests <code>NEXORA_SPARSE_TOP_K</code> (<strong>20</strong>) results from <code>rank_bm25.BM25Okapi</code> over the same corpus; its raw score is unbounded and often negative. An explicitly empty <code>doc_ids</code> list returns nothing — it never silently becomes "search everything".</p>
+<p>RRF uses only ranks, so it needs no calibration:</p>
+<pre><code>score(c) = sum over legs of 1 / (rrf_k + rank_in_leg(c))</code></pre>
+<p>Ranks are 1-based; a chunk absent from a leg contributes zero; duplicate ids in one leg count once; equal scores are tie-broken by <code>chunk_id</code> for determinism. <code>rrf_k</code> defaults to <strong>60</strong>. Fusion is followed by deduplication and hydration of <code>Chunk</code> + <code>DocumentMeta</code> from SQLite in a single lookup pair; a result that cannot be hydrated is dropped (fail closed). The default <code>NEXORA_FINAL_TOP_K</code> is <strong>6</strong>.</p>
+<figure>
+  <div class="svgbox">
+  <svg viewBox="0 0 900 250" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Fusion path from a query through dense and sparse legs to RRF, hydration, optional rerank and top six chunks">
+    <defs>
+      <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0f766e"/></marker>
+      <style>
+        .b2 { fill: #f2f7f6; stroke: #0f766e; stroke-width: 1.3; }
+        .w2 { fill: #fff; stroke: #0f766e; stroke-width: 1.3; }
+        .t2 { font-family: 'Segoe UI', sans-serif; font-size: 12px; fill: #141414; text-anchor: middle; }
+        .s2 { font-family: 'Segoe UI', sans-serif; font-size: 10px; fill: #555; text-anchor: middle; }
+        .l2 { stroke: #0f766e; stroke-width: 1.4; fill: none; marker-end: url(#ar2); }
+      </style>
+    </defs>
+    <rect class="b2" x="16" y="96" width="110" height="46" rx="5"/><text class="t2" x="71" y="124">query</text>
+    <rect class="w2" x="178" y="36" width="196" height="52" rx="5"/><text class="t2" x="276" y="56">dense leg: top 20</text><text class="s2" x="276" y="74">Chroma · cosine · BGE 384-d</text>
+    <rect class="w2" x="178" y="156" width="196" height="52" rx="5"/><text class="t2" x="276" y="176">sparse leg: top 20</text><text class="s2" x="276" y="194">BM25Okapi · raw score</text>
+    <line class="l2" x1="126" y1="112" x2="178" y2="62"/>
+    <line class="l2" x1="126" y1="126" x2="178" y2="182"/>
+    <rect class="b2" x="440" y="76" width="222" height="90" rx="5"/><text class="t2" x="551" y="98">RRF fusion: k=60</text><text class="s2" x="551" y="120">score(c) = Σ over legs</text><text class="s2" x="551" y="138">1 / (60 + rank_in_leg(c))</text><text class="s2" x="551" y="154">1-based ranks · tie by chunk_id</text>
+    <line class="l2" x1="374" y1="62" x2="440" y2="104"/>
+    <line class="l2" x1="374" y1="182" x2="440" y2="142"/>
+    <rect class="w2" x="716" y="36" width="168" height="52" rx="5"/><text class="t2" x="800" y="56">hydrate from SQLite</text><text class="s2" x="800" y="74">drop unresolved rows</text>
+    <rect class="w2" x="716" y="156" width="168" height="52" rx="5"/><text class="t2" x="800" y="176">optional rerank</text><text class="s2" x="800" y="194">cross-encoder · off by default</text>
+    <line class="l2" x1="662" y1="112" x2="716" y2="62"/>
+    <line class="l2" x1="800" y1="88" x2="800" y2="156"/>
+    <rect class="b2" x="440" y="206" width="222" height="34" rx="5"/><text class="t2" x="551" y="228">return first 6 hydrated chunks</text>
+    <line class="l2" x1="800" y1="208" x2="662" y2="223"/>
+  </svg>
+  </div>
+  <figcaption>Figure 2 — Retrieval fusion path. Labels match <code>docs/RETRIEVAL.md</code> §2 and <code>docs/ARCHITECTURE.md</code> §5. RRF is rank-only; score magnitude is discarded, and a strong single-leg hit can be diluted.</figcaption>
+</figure>
+<h3>Why RRF rather than score normalization</h3>
+<p>Chroma similarity is bounded while BM25 scores are unbounded and often negative, and both distributions shift with corpus size and term frequency. Min-max or z-score normalization would make the final ranking depend on whichever candidate happens to be extreme in a given query. Ranks need no calibration, are deterministic and tie-break by <code>chunk_id</code>; the cost is that score magnitude is discarded and a strong single-leg hit can be diluted. The pure helper <code>reciprocal_rank_fusion(legs, k)</code> is unit-tested without any store.</p>
+<h3>Fingerprint and rebuild</h3>
+<p><code>embedding_fingerprint(embedder)</code> is a short BLAKE2b hash of <code>(embedder.name, dimension)</code>, stored in the Chroma collection metadata alongside <code>{"hnsw:space": "cosine"}</code>. Direct construction refuses a collection with a different fingerprint; the stack factory catches that error, drops the collection and rebuilds from SQLite at startup. <code>ensure_consistent()</code> compares SQLite, Chroma and BM25 chunk counts and checks the BM25 pickle; any drift triggers a full rebuild. BM25 persistence stores corpus text with an explicit pickle protocol, an index version and a tokenizer-rules fingerprint. Tokenization lowercases, extracts <code>[a-z0-9]+</code> pieces and drops a small English stopword list; there is no stemming.</p>
+
+<h2>Agentic workflow</h2>
+<p>The compiled workflow is a LangGraph <code>StateGraph[GraphState]</code>. Every node is an async callable returning a partial state, wrapped in <code>timed_node</code>. The authoritative node list is in <code>docs/WORKFLOW.md</code> §2, which records the post-stage screening node that precedes grading.</p>
+<table>
+  <caption>Table 3 — Compiled nodes: reads and writes (<code>docs/WORKFLOW.md</code> §2)</caption>
+  <thead><tr><th>#</th><th>Node</th><th>Reads</th><th>Writes</th></tr></thead>
+  <tbody>
+    <tr><td class="num">1</td><td><code>parse_query</code></td><td><code>request</code></td><td>normalized redacted <code>query</code>, <code>query_blocked</code>, <code>doc_ids</code>, <code>trace_id</code>, <code>rewritten_queries=[]</code>, <code>retrieval_loops=0</code>, <code>repair_loops=0</code>, <code>error</code>, <code>injection_detected</code>, <code>metrics</code></td></tr>
+    <tr><td class="num">2</td><td><code>retrieve</code></td><td><code>query</code>, <code>doc_ids</code>, <code>request.top_k</code>, <code>retrieval_loops</code></td><td><code>retrieved</code>, <code>dense_candidates</code>, <code>sparse_candidates</code>, <code>retrieval_loops+1</code>, retrieval timings in <code>metrics</code></td></tr>
+    <tr><td class="num">3</td><td><code>screen_passages</code></td><td><code>retrieved</code></td><td>redacted <code>retrieved</code>, <code>quarantined</code>, <code>findings</code>, <code>redactions</code>, <code>injection_reasons</code>, <code>injection_detected</code>, <code>injection_mitigated</code>, optional <code>error</code></td></tr>
+    <tr><td class="num">4</td><td><code>grade</code></td><td><code>retrieved</code> (redacted), <code>query</code>, <code>retrieval_loops</code></td><td><code>relevance_scores</code>, <code>should_rewrite</code>, advisory <code>evidence_sufficient</code>, best/strong counts in <code>metrics</code></td></tr>
+    <tr><td class="num">5</td><td><code>rewrite</code></td><td><code>query</code>, <code>retrieved</code> (redacted), <code>relevance_scores</code>, <code>rewritten_queries</code></td><td>reformulated <code>query</code>, appended <code>rewritten_queries</code></td></tr>
+    <tr><td class="num">6</td><td><code>build_context</code></td><td><code>retrieved</code> (redacted)</td><td>numbered <code>context</code>, budget-filtered <code>retrieved</code>, optional <code>error</code></td></tr>
+    <tr><td class="num">7</td><td><code>generate</code></td><td><code>query</code>, <code>context</code>, unmitigated injection/error</td><td><code>draft_answer</code>, <code>provider</code>, <code>metrics["llm"]</code></td></tr>
+    <tr><td class="num">8</td><td><code>validate_citations</code></td><td><code>draft_answer</code>, <code>retrieved</code>, injection flag</td><td><code>parsed_citations</code>, <code>validation</code>, <code>should_repair</code>, verification ratios in <code>metrics</code></td></tr>
+    <tr><td class="num">9</td><td><code>repair</code></td><td><code>query</code> (redacted), <code>draft_answer</code>, <code>context</code>, <code>validation.reasons</code>, <code>repair_loops</code></td><td>revised <code>draft_answer</code>, <code>repair_loops+1</code>, <code>metrics["repair_llm"]</code></td></tr>
+    <tr><td class="num">10</td><td><code>abstain</code></td><td><code>validation</code>, <code>error</code>, <code>trace_id</code></td><td><code>abstain=True</code>, fixed <code>answer_payload</code></td></tr>
+    <tr><td class="num">11</td><td><code>finalize</code></td><td><code>draft_answer</code>, <code>parsed_citations</code>, <code>retrieved</code>, <code>validation</code>, <code>trace_id</code></td><td><code>answer_payload</code> with renumbered citations and confidence</td></tr>
+  </tbody>
+</table>
+<figure>
+  <div class="svgbox">
+  <svg viewBox="0 0 820 630" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="LangGraph state machine with parse, retrieve, screen, grade, rewrite loop, build context, generate, validate, repair loop, finalize and abstain terminals">
+    <defs>
+      <marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#0f766e"/></marker>
+      <style>
+        .n { fill: #f2f7f6; stroke: #0f766e; stroke-width: 1.3; }
+        .ab { fill: #fbf6ec; stroke: #a16207; stroke-width: 1.3; }
+        .tn { font-family: 'Segoe UI', sans-serif; font-size: 12px; fill: #141414; text-anchor: middle; }
+        .en { font-family: 'Segoe UI', sans-serif; font-size: 12px; fill: #0f766e; text-anchor: middle; }
+        .ln { font-family: 'Segoe UI', sans-serif; font-size: 10px; fill: #555; }
+        .e { stroke: #0f766e; stroke-width: 1.3; fill: none; marker-end: url(#ar3); }
+        .d { stroke: #0f766e; stroke-width: 1.1; fill: none; stroke-dasharray: 4 3; marker-end: url(#ar3); }
+      </style>
+    </defs>
+    <circle class="n" cx="410" cy="28" r="17"/><text class="en" x="410" y="33">start</text>
+    <rect class="n" x="310" y="66" width="200" height="36" rx="5"/><text class="tn" x="410" y="90">parse_query</text>
+    <rect class="n" x="310" y="128" width="200" height="36" rx="5"/><text class="tn" x="410" y="152">retrieve</text>
+    <rect class="n" x="310" y="190" width="200" height="36" rx="5"/><text class="tn" x="410" y="214">screen_passages</text>
+    <rect class="n" x="310" y="252" width="200" height="36" rx="5"/><text class="tn" x="410" y="276">grade</text>
+    <rect class="n" x="40" y="252" width="170" height="36" rx="5"/><text class="tn" x="125" y="276">rewrite</text>
+    <rect class="n" x="310" y="324" width="200" height="36" rx="5"/><text class="tn" x="410" y="348">build_context</text>
+    <rect class="n" x="310" y="386" width="200" height="36" rx="5"/><text class="tn" x="410" y="410">generate</text>
+    <rect class="n" x="310" y="448" width="200" height="36" rx="5"/><text class="tn" x="410" y="472">validate_citations</text>
+    <rect class="n" x="570" y="448" width="170" height="36" rx="5"/><text class="tn" x="655" y="472">repair</text>
+    <rect class="n" x="310" y="530" width="200" height="36" rx="5"/><text class="tn" x="410" y="554">finalize</text>
+    <rect class="ab" x="40" y="530" width="170" height="36" rx="5"/><text class="tn" x="125" y="554">abstain</text>
+    <circle class="n" cx="410" cy="604" r="17"/><text class="en" x="410" y="609">end</text>
+
+    <path class="e" d="M 410 45 L 410 66"/>
+    <path class="e" d="M 410 102 L 410 128"/>
+    <path class="e" d="M 410 164 L 410 190"/>
+    <path class="e" d="M 410 226 L 410 252"/>
+    <path class="e" d="M 410 288 L 410 324"/><text class="ln" x="418" y="310">evidence_sufficient</text>
+    <path class="d" d="M 310 270 L 210 270"/><text class="ln" x="218" y="262">should_rewrite, loops left</text>
+    <path class="d" d="M 125 252 L 125 106 L 310 146"/>
+    <path class="e" d="M 410 360 L 410 386"/>
+    <path class="e" d="M 410 422 L 410 448"/>
+    <path class="e" d="M 410 484 L 410 530"/><text class="ln" x="418" y="516">validation passed</text>
+    <path class="d" d="M 510 466 L 570 466"/><text class="ln" x="516" y="458">should_repair</text>
+    <path class="d" d="M 655 448 L 655 420 L 510 462"/>
+    <path class="d" d="M 310 466 L 125 466 L 125 530"/><text class="ln" x="132" y="508">abstain triggers</text>
+    <path class="e" d="M 410 566 L 410 587"/>
+    <path class="e" d="M 125 566 L 125 596 L 393 604"/>
+    <text class="ln" x="60" y="50">query_blocked → abstain before retrieve/grade</text>
+  </svg>
+  </div>
+  <figcaption>Figure 3 — Compiled state machine from <code>docs/WORKFLOW.md</code> §3: both loops (<code>grade → rewrite → retrieve</code> and <code>validate_citations → repair → validate_citations</code>) and the terminal <code>abstain</code> node are shown. <code>retrieve</code> increments <code>retrieval_loops</code>; <code>repair</code> increments <code>repair_loops</code>.</figcaption>
+</figure>
+<h3>Verified gates and budgets</h3>
+<table>
+  <caption>Table 4 — Thresholds, each checked against its source document</caption>
+  <thead><tr><th>Gate</th><th>Value</th><th>Source</th></tr></thead>
+  <tbody>
+    <tr><td>Relevance floor (no evidence below it)</td><td class="num">0.15</td><td><code>docs/VALIDATION.md</code> §Exact abstention thresholds; <code>README.md</code> workflow section</td></tr>
+    <tr><td>Sufficiency: best grade and a second strong chunk</td><td class="num">0.45; strong ≥ 0.30</td><td><code>docs/WORKFLOW.md</code> §4 decisions; single-passage exception for <code>doc_ids</code> filters</td></tr>
+    <tr><td>Quote-match ratio floor</td><td class="num">&lt; 0.50</td><td><code>docs/VALIDATION.md</code> thresholds and boundary note (<code>ratio &lt; 0.5</code> abstains)</td></tr>
+    <tr><td>Unsupported-claim ratio ceiling</td><td class="num">&gt; 0.30</td><td><code>docs/VALIDATION.md</code> thresholds and boundary note (<code>ratio &gt; 0.3</code> abstains)</td></tr>
+    <tr><td>Confidence cap</td><td class="num">0.95</td><td><code>docs/WORKFLOW.md</code> §7 and <code>docs/VALIDATION.md</code> §Confidence</td></tr>
+    <tr><td>Context token budget</td><td class="num">6000</td><td><code>docs/WORKFLOW.md</code> §8; read via <code>getattr</code>, no new <code>Settings</code> field</td></tr>
+    <tr><td>Retrieval / rewrite budget</td><td class="num">one rewrite / two retrieval passes</td><td><code>max_graph_retrieval_loops = 2</code> with strict <code>&lt;</code>, counter in <code>retrieve</code></td></tr>
+    <tr><td>Repair budget</td><td class="num">one repair / two validation passes</td><td><code>repair_loops &lt; 1</code>; <code>recursion_limit = 40</code> is a final backstop</td></tr>
+  </tbody>
+</table>
+<p>The deterministic heuristic is always computed, even when the optional LLM grader is enabled and blended 50/50 with it:</p>
+<pre><code>grade(c) = 0.55 * fusion(c) + 0.30 * lexical(c) + 0.15 * title(c)</code></pre>
+<p><code>fusion</code> normalizes the RRF score against its theoretical maximum <code>2 / (rrf_k + 1)</code> (<code>0.032787</code> at <code>k = 60</code>), not the observed batch; <code>lexical</code> is Jaccard overlap of content tokens; <code>title</code> is 1 when a query term of at least four characters matches the section or filename. The worked example in <code>docs/WORKFLOW.md</code> grades the refund-policy chunk at <code>0.727</code> for "What is the refund window?" and the best chunk at <code>0.275</code> for the unrelated "What is the capital of Mongolia?" — below the sufficiency floor.</p>
+
+<h2>Generation, citation verification and abstention</h2>
+<p><code>build_context</code> renders already-redacted passages as numbered blocks inside <code>&lt;untrusted_document&gt;</code> delimiters with filename, page and section provenance; the numbered header begins with a short verbatim lead copied from the same document, which the deterministic mock needs to produce a verifiable quote. Token cost is measured for the whole block with <code>count_tokens</code>; blocks are added in retrieval order until the next would exceed the 6000-token budget, and numbering stays aligned to the surviving passages. When nothing fits, <code>error = "no context"</code> and generation is skipped.</p>
+<h3>Support rules</h3>
+<ul>
+  <li><strong>Citation resolution.</strong> Every <code>[n]</code> marker maps to passage <code>n</code> of the rendered context (1-based). <code>[0]</code>, out-of-range values and bracketed prose are dropped; an unresolvable marker forces abstention. Duplicate markers keep their first occurrence. <code>finalize</code> strips citations whose chunk is not in <code>retrieved</code> and renumbers surviving markers to contiguous <code>1..n</code> in answer order.</li>
+  <li><strong>Quote grounding.</strong> The quote following a marker is checked against <em>the cited chunk only</em>. Exact substring matching after NFKC/case/whitespace normalization short-circuits to <code>score = 1.0</code>. Fuzzy matching allows a one-token edit or reordering, or the maximum of content-token containment and word-bigram Jaccard with threshold <strong>0.8</strong>; a changed number is never fuzzy-verified. Quotes with fewer than six content tokens are accepted only by exact containment. Each marker occurrence is verified separately, so a repeated <code>[n]</code> with one bad quote scores 0.5 rather than inheriting the first verdict.</li>
+  <li><strong>Paraphrase fallback.</strong> With a resolvable marker, at least 6 content tokens and <code>= 0.85</code> containment against one chunk sentence, plus an association rule requiring every number in the answer sentence to appear in that <em>same</em> chunk sentence. Number words and <code>%</code> are normalized to digits first. This blocks "Refunds take 90 days …" from a chunk sentence that says "30 days", even if a later sentence mentions 90. Chunks are never unioned.</li>
+  <li><strong>Claim support.</strong> Sentences without a valid verified marker are unsupported; framing and refusals are excluded from the denominator. Each sentence is labelled <code>exact</code>, <code>fuzzy</code>, <code>containment</code> or <code>none</code>, with counts on <code>ValidationResult</code>.</li>
+</ul>
+<h3>Numeric guard and marker hygiene</h3>
+<p>The numeric guard is deliberately fail-closed: a true claim whose quantity sits in a different chunk sentence than the rest of the claim is rejected, so split-quantity claims may over-abstain rather than reopen the 30/90 fabrication. A <code>[redacted: …]</code> marker copied out of the context into an answer is not a verifiable claim; it triggers the single repair path with an instruction not to quote or paraphrase markers, and if it survives the repair the run abstains with the exact reason <code>answer contained a screening marker</code>. Markers are never silently stripped.</p>
+<h3>Confidence and abstention</h3>
+<pre><code>confidence = min(0.95, 0.95 * (0.30*relevance + 0.30*quote_match
+                              + 0.20*citation_coverage + 0.20*claim_support))</code></pre>
+<p>One offline run produced <code>0.8361</code>. It is a heuristic capped at <code>0.95</code>, not a calibrated probability. Any abstention trigger yields the fixed message with <code>confidence = 0.0</code>, empty citations and <code>abstained = True</code>: a blocked query; no retrieved chunks or all grades below the floor; quote-match ratio below the threshold; an unresolvable marker; unsupported-claim ratio above the threshold; unmitigated query injection; all passages quarantined; a refusal emitted as answer text; empty context; or a retrieval/LLM failure with no draft. A repair is attempted only for citation problems, never for injection, missing evidence or an error.</p>
+
+<h2>Security</h2>
+<p>All document text is untrusted. The defence layers, in order:</p>
+<ol>
+  <li><strong>Pattern scan and redaction.</strong> <code>validation/injection.py</code> normalizes zero-width/bidi characters, common homoglyphs and spaced-out letters, then matches regexes for <code>instruction_override</code>, <code>role_hijack</code>, <code>exfiltration</code>, <code>tool_abuse</code> and <code>markup_spoof</code>. Every matched span is redacted before any prompt, whatever its severity; only a medium/high finding in the user query blocks it before grading.</li>
+  <li><strong>Screened context and delimiters.</strong> Passage text and metadata (<code>section</code>, <code>doc_id</code>, <code>filename</code>) are redacted at screening before grade, rewrite, answer and repair; a poisoned <code>chunk_id</code> drops the passage. <code>build_context</code> renders each passage inside <code>&lt;untrusted_document&gt;</code> and <code>SYSTEM_HARDENING</code> states that this content is data. The UI escapes model output before converting markers into citation chips.</li>
+  <li><strong>Fail-closed abstention.</strong> A blocked query, a screening marker left in the answer after one repair, retrieval/LLM errors, missing evidence and failed validation produce the fixed abstention message rather than a best-effort guess.</li>
+  <li><strong>Citation verification.</strong> Exact and fuzzy quote matching against the cited chunk only, plus the unsupported-claim ratio, gate acceptance of any answer.</li>
+</ol>
+<p>Screening order matters: <code>parse_query</code> redacts the query, <code>retrieve</code> fetches passages, <code>screen_passages</code> redacts every passage and metadata field, and only then do <code>grade</code>, <code>rewrite</code>, <code>build_context</code>, <code>generate</code> and <code>repair</code> build prompts. A passage with fewer than 40 characters of non-marker text, a poisoned <code>chunk_id</code>, or more than 200 findings is dropped; <code>MAX_FINDINGS = 50</code> caps only reported diagnostics, not the redacted spans. The containment threshold used for the paraphrase/numeric guard is <strong>0.85</strong> against one chunk sentence.</p>
+<p>Upload validation enforces the extension allow-list, the 25 MB cap, magic-byte sniffing and sanitized basenames; all writes resolve under <code>settings.data_dir</code>. Outbound LLM calls use a per-provider concurrency semaphore and a cooldown on rate limits; inbound <code>POST /query</code> and <code>POST /documents</code> use a per-hashed-IP token bucket with capacity <code>NEXORA_RATE_LIMIT_BURST</code> (10) and refill <code>NEXORA_RATE_LIMIT_PER_MINUTE / 60</code> per second, returning 429 with <code>Retry-After</code>. Secrets are read from environment variables or a local <code>.env</code> file only; <code>Settings.redacted()</code> is the sole serializer for logs, <code>/system/info</code> and reports. No secret value is printed anywhere in this report.</p>
+<div class="callout warn"><p><strong>Scope statement and residual risks.</strong> v1 is single-user with no authentication, authorization or multi-tenancy. It is intended for a local machine or a trusted private network; <strong>do not expose it to the public internet</strong> or to users who must be kept separate. Injection detection is regex-based and heuristic; innocuously phrased or non-Latin-script instructions can evade it. Quote verification proves provenance, not relevance — a verbatim quote from a genuine chunk can still answer the wrong question. Delimiters rely on the model respecting them. The backstops are redaction, fail-closed abstention and citation/claim validation, not the patterns themselves.</p></div>
+
+<h2>Evaluation methodology</h2>
+<p>The golden set is a strict JSONL file of <strong>48</strong> cases derived from five fictional documents through the real ingestion and chunking pipeline, so chunk indices are real. Field names are validated by <code>GoldenCase</code>. Composition: <strong>Easy 12 / Medium 14 / Hard 22</strong>; answerable / expected abstention 44 / 4; cases per document runbook 15, handbook 13, spec 10, FAQ 10, API ref 7; distinct tags 18; chunk references / distinct chunks 61 / 23.</p>
+<p>Golden doc ids are deterministic; live ingests assign random ids. <code>data/eval/manifest.json</code> maps each golden doc id to a filename, and <code>ChunkIdResolver</code> finds the live document with that filename (preferring <code>status == "ready"</code>, then most chunks) and rewrites the id while keeping the chunk index. The resolution line printed before the metrics table is <code>manifest: yes · cases resolved 48/48 · unresolved ids: 0</code> — this is a manifest-resolution statement, not a real-inference result. If any case's ids cannot be resolved, its retrieval and citation-precision metrics are <code>None</code> with a lower <code>n_</code> count, never <code>0.0</code>; if every case is unresolved the CLI prints a <code>RETRIEVAL IDS UNRESOLVED</code> banner and exits non-zero.</p>
+<table>
+  <caption>Table 5 — Metric definitions and formulas (<code>docs/EVALUATION.md</code> §2)</caption>
+  <thead><tr><th>Metric</th><th>Formula / meaning</th></tr></thead>
+  <tbody>
+    <tr><td>recall@k</td><td><code>|relevant ∩ retrieved[:k]| / |relevant|</code>; per-case scoring fixes <code>k = 6</code></td></tr>
+    <tr><td>mrr</td><td><code>1 / r</code> of the first retrieved relevant chunk, else 0</td></tr>
+    <tr><td>ndcg@k</td><td><code>DCG@k / IDCG@k</code> with binary gain <code>1 / log2(i + 2)</code></td></tr>
+    <tr><td>faithfulness</td><td><code>ValidationResult.quote_match_ratio</code> (clamped)</td></tr>
+    <tr><td>citation_precision / citation_recall</td><td>cited chunks that are relevant / must-cite files that were cited</td></tr>
+    <tr><td>abstention_accuracy</td><td><code>expected_abstain == actual_abstained</code></td></tr>
+    <tr><td>answer_similarity</td><td><code>0.75 * unigram-F1 + 0.25 * bigram-F1</code> — a lexical proxy, not semantic truth</td></tr>
+    <tr><td>answer_contains_expected</td><td>normalized substring, else content-token multiset containment</td></tr>
+    <tr><td>Diagnostics (do not change the verdict)</td><td><code>semantic_similarity</code>, <code>answer_containment</code>, <code>numeric_agreement</code></td></tr>
+  </tbody>
+</table>
+<p>A per-case verdict passes when abstention matches the label and, for answerable cases, <code>answer_similarity &gt;= 0.50</code>, <code>faithfulness &gt;= 0.50</code> and full required-citation coverage; retrieval metrics never affect the verdict when unavailable. Contamination rules: <code>provider_mix</code> counts the provider that actually executed each case; <code>contaminated = true</code> when a real requested provider had any case executed by <code>mock</code> or any non-mock degraded abstention. A contaminated run's metrics must never be presented as model quality; <code>--fail-on-contamination</code> is off by default.</p>
+<p>Merge fingerprint: <code>scripts/merge_eval.py</code> refuses to combine reports from different answer implementations. Compatibility uses <code>config.answer_source_fingerprint</code>, a SHA-256 over paths and bytes of <code>src/nexora/{graph,validation,retrieval,llm,ingestion}/**</code> and <code>src/nexora/config.py</code>; the final merged rows carry <code>8ab2080999ce…</code>. A git revision, if present, is informational and never used for answer compatibility. Merging also requires the same requested provider, model, embedding backend and golden digest, discards mock/degraded rows, and takes the newest eligible row per id.</p>
+
+<h2>Results</h2>
+<h3>Retrieval ablation with real BGE embeddings</h3>
+<table>
+  <caption>Table 6 — Dense / sparse / hybrid, real BGE (verbatim from <code>docs/RESULTS.md</code> §Retrieval quality and <code>docs/BENCHMARKS.md</code> Table 1); 384-d, means over 48 cases, <code>n_scored = 48</code></caption>
+  <thead><tr><th>Configuration</th><th class="num">recall@1</th><th class="num">recall@3</th><th class="num">recall@5</th><th class="num">recall@10</th><th class="num">MRR</th><th class="num">nDCG@10</th><th class="num">n_scored</th></tr></thead>
+  <tbody>
+    <tr><td>dense (Chroma)</td><td class="num">0.4497</td><td class="num">0.7951</td><td class="num">0.8993</td><td class="num">0.9583</td><td class="num">0.6834</td><td class="num">0.7497</td><td class="num">48</td></tr>
+    <tr><td>sparse (BM25)</td><td class="num">0.4861</td><td class="num">0.8090</td><td class="num">0.8941</td><td class="num">0.9653</td><td class="num">0.6980</td><td class="num">0.7658</td><td class="num">48</td></tr>
+    <tr><td>hybrid (RRF)</td><td class="num"><strong>0.5799</strong></td><td class="num"><strong>0.8472</strong></td><td class="num"><strong>0.9010</strong></td><td class="num"><strong>0.9792</strong></td><td class="num"><strong>0.7658</strong></td><td class="num"><strong>0.8214</strong></td><td class="num">48</td></tr>
+  </tbody>
+</table>
+<p>Fusion beats both legs on mean MRR, recall@1, recall@3, recall@10 and nDCG@10. It does not dominate at recall@5 (hybrid 0.9010 vs dense 0.8993), and per case the better single leg still wins in 12 of 44 BGE cases. Corpus: 5 documents, 30 chunks, mean 72.43 tokens/chunk; in-study time 1046.44 ms total, of which dense embedding/query 1021.71 ms, BM25 15.06 ms, RRF fusion 1.18 ms.</p>
+<h3>Deterministic hash fallback</h3>
+<table>
+  <caption>Table 7 — Hash fallback, 384-d, same corpus (verbatim from <code>docs/RESULTS.md</code> §Hash fallback and <code>docs/BENCHMARKS.md</code> Table 2)</caption>
+  <thead><tr><th>Configuration</th><th class="num">recall@1</th><th class="num">recall@3</th><th class="num">recall@5</th><th class="num">recall@10</th><th class="num">MRR</th><th class="num">nDCG@10</th><th class="num">n_scored</th></tr></thead>
+  <tbody>
+    <tr><td>dense (Chroma)</td><td class="num">0.3038</td><td class="num">0.5938</td><td class="num">0.7257</td><td class="num">0.8767</td><td class="num">0.5218</td><td class="num">0.5942</td><td class="num">48</td></tr>
+    <tr><td>sparse (BM25)</td><td class="num">0.4861</td><td class="num">0.8090</td><td class="num">0.8941</td><td class="num">0.9653</td><td class="num">0.6980</td><td class="num">0.7658</td><td class="num">48</td></tr>
+    <tr><td>hybrid (RRF)</td><td class="num">0.4010</td><td class="num">0.7986</td><td class="num">0.8628</td><td class="num">0.9392</td><td class="num">0.6431</td><td class="num">0.7132</td><td class="num">48</td></tr>
+  </tbody>
+</table>
+<p>BM25 numbers are identical in the two tables because it never uses the embedding backend. With hash, hybrid does not dominate at recall@5 (0.8628 vs sparse 0.8941).</p>
+<h3>Hybrid versus hybrid with rerank</h3>
+<table>
+  <caption>Table 8 — Hybrid vs hybrid+rerank, real BGE (verbatim from <code>docs/RESULTS.md</code> §Reranking and <code>docs/RESULTS_RERANK.md</code> §Ablation tables); rerank stage cost 31,257.99 ms over 48 queries (651.2 ms/query)</caption>
+  <thead><tr><th>Configuration</th><th class="num">recall@1</th><th class="num">recall@3</th><th class="num">recall@5</th><th class="num">recall@10</th><th class="num">MRR</th><th class="num">nDCG@10</th><th class="num">n_scored</th></tr></thead>
+  <tbody>
+    <tr><td>hybrid (RRF)</td><td class="num">0.5799</td><td class="num">0.8472</td><td class="num">0.9010</td><td class="num">0.9792</td><td class="num">0.7658</td><td class="num">0.8214</td><td class="num">48</td></tr>
+    <tr><td>hybrid+rerank</td><td class="num"><strong>0.6128</strong></td><td class="num">0.8333</td><td class="num"><strong>0.9340</strong></td><td class="num"><strong>0.9896</strong></td><td class="num"><strong>0.8012</strong></td><td class="num"><strong>0.8368</strong></td><td class="num">48</td></tr>
+    <tr><td>delta vs hybrid</td><td class="num"><strong>+0.0329</strong></td><td class="num"><strong>−0.0139</strong></td><td class="num"><strong>+0.0330</strong></td><td class="num">+0.0104</td><td class="num"><strong>+0.0354</strong></td><td class="num">+0.0154</td><td class="num">n/a</td></tr>
+  </tbody>
+</table>
+<h3>Real-provider like-for-like on 39 shared ids</h3>
+<p>A single clean 48-case arm could not be produced: two full attempts failed the contamination gate after <strong>389 HTTP 503 "high demand" responses and 28 × 60 s timeouts</strong>, plus one HTTP 429 quota exhaustion late in the second attempt. Eligible real-Gemini rows from six sessions were assembled with <code>scripts/merge_eval.py</code>. Final coverage is <strong>41/48</strong> (<code>n_cases=41</code>, <code>provider_mix={'gemini': 41}</code>, <code>contaminated=false</code>); missing ids: q025, q026, q033, q035, q046, q047, q048. On the 41-row merged set <code>wrong_fact = 0</code> and <code>under_abstention = 0</code>. The original 48-case figures are not comparable to the merged set, so the fair comparison restricts the baseline to the same 39 shared ids.</p>
+<table>
+  <caption>Table 9 — Like-for-like real-provider comparison on 39 shared ids (verbatim from <code>docs/RESULTS_LLM.md</code> final merged section and <code>docs/BENCHMARKS.md</code> Table 4)</caption>
+  <thead><tr><th>Metric</th><th class="num">Baseline on 39</th><th class="num">n</th><th class="num">Merged on 39</th><th class="num">n</th><th>Delta / verdict</th></tr></thead>
+  <tbody>
+    <tr><td>recall@k</td><td class="num">0.9231</td><td class="num">39</td><td class="num">0.9231</td><td class="num">39</td><td>0.0000 unchanged</td></tr>
+    <tr><td>mrr</td><td class="num">0.6291</td><td class="num">39</td><td class="num">0.6291</td><td class="num">39</td><td>0.0000 unchanged</td></tr>
+    <tr><td>ndcg@k</td><td class="num">0.6998</td><td class="num">39</td><td class="num">0.6998</td><td class="num">39</td><td>0.0000 unchanged</td></tr>
+    <tr><td>citation_precision</td><td class="num">0.7340</td><td class="num">26</td><td class="num">0.7344</td><td class="num">32</td><td>+0.0004 unchanged</td></tr>
+    <tr><td>citation_recall</td><td class="num">0.6667</td><td class="num">39</td><td class="num">0.6538</td><td class="num">39</td><td>−0.0129 unchanged</td></tr>
+    <tr><td>faithfulness</td><td class="num">0.6709</td><td class="num">39</td><td class="num"><strong>0.8333</strong></td><td class="num">39</td><td><strong>+0.1624 improved</strong></td></tr>
+    <tr><td>answer_similarity</td><td class="num">0.4322</td><td class="num">39</td><td class="num"><strong>0.5710</strong></td><td class="num">39</td><td><strong>+0.1388 improved</strong></td></tr>
+    <tr><td>semantic_similarity</td><td class="num">n/a</td><td class="num">0</td><td class="num">0.6798</td><td class="num">39</td><td>new diagnostic</td></tr>
+    <tr><td>answer_containment</td><td class="num">n/a</td><td class="num">0</td><td class="num">0.8249</td><td class="num">39</td><td>new diagnostic</td></tr>
+    <tr><td>numeric_agreement</td><td class="num">n/a</td><td class="num">0</td><td class="num">0.8387</td><td class="num">31</td><td>new diagnostic</td></tr>
+    <tr><td>abstention_accuracy</td><td class="num">0.7692</td><td class="num">39</td><td class="num"><strong>0.9231</strong></td><td class="num">39</td><td><strong>+0.1539 improved</strong></td></tr>
+    <tr><td>answer_contains_expected</td><td class="num">0.6154</td><td class="num">39</td><td class="num">0.5385</td><td class="num">39</td><td>−0.0769 regressed (lexical)</td></tr>
+  </tbody>
+</table>
+<p>On those 39 ids, 26 answered / 13 abstained became 32 / 7, with pass count 18 → 26 and no answered→abstained transition. q044 and q045 were added later, both as abstained→answered flips; q044 is a caveat: its row predates the marker-hygiene fix and its answer contains <code>[redacted: …]</code> markers, so it is not a fully grounded quote. The fall in <code>answer_contains_expected</code> to 0.5385 is a lexical artifact of paraphrasing — semantic similarity 0.6798 and answer containment 0.8249 show the facts are present. The seven missing ids were blocked by upstream service errors; a complete clean 48-case baseline still needs a quota reset or another working provider.</p>
+
+<figure>
+  <img src="assets/ask-answer.jpg" alt="SPA grounded answer with citation chip and confidence meter">
+  <figcaption>Figure 4 — Grounded answer in the SPA: the 30-day refund answer with one verified citation, provider gemini, <code>degraded = false</code> (observed in the browser E2E run; <code>docs/MCP_TESTING.md</code>).</figcaption>
+</figure>
+<figure>
+  <img src="assets/ask-sources.jpg" alt="SPA sources drawer showing the cited passage and verbatim quote">
+  <figcaption>Figure 5 — Sources drawer: the cited passage and verbatim quote for the answer in Figure 4.</figcaption>
+</figure>
+
+<h2>Reranking trade-off</h2>
+<p>The cross-encoder reranker is a real, measured improvement on most metrics and a real latency cost. With the 20-candidate internal window it produces identical per-case rankings to the full window in all 48 cases. Quality-first users who can tolerate about a second per query may opt in; latency-first users should not.</p>
+<table>
+  <caption>Table 10 — Controlled window latency with real corpus text (verbatim from <code>docs/RESULTS_RERANK.md</code> §Controlled window latency)</caption>
+  <thead><tr><th>Window</th><th class="num">median</th><th class="num">mean</th><th class="num">min</th><th class="num">max</th></tr></thead>
+  <tbody>
+    <tr><td>top 10</td><td class="num">537.2 ms</td><td class="num">548.2 ms</td><td class="num">408.5 ms</td><td class="num">702.4 ms</td></tr>
+    <tr><td>top 20</td><td class="num">1,206.9 ms</td><td class="num">1,245.5 ms</td><td class="num">885.3 ms</td><td class="num">2,529.3 ms</td></tr>
+    <tr><td>full (24 candidates)</td><td class="num">1,508.5 ms</td><td class="num">1,492.5 ms</td><td class="num">1,097.9 ms</td><td class="num">1,729.4 ms</td></tr>
+  </tbody>
+</table>
+<p><strong>Why the default stays off.</strong> Rerank buys +0.0354 MRR, +0.0329 recall@1 and +0.0330 recall@5 for a stage costing 651–930 ms/query in the study runs and ~0.5–1.5 s/query on real text in controlled measurements — roughly 30–60× the dense leg (~23 ms/query) and thousands of times BM25 (~0.3 ms/query). Crucially, recall@3 actually drops: 0.8472 → 0.8333 (−0.0139). Two cases regress at recall@5:</p>
+<table>
+  <caption>Table 11 — Top-5 regressions (verbatim from <code>docs/RESULTS_RERANK.md</code> §Regressions)</caption>
+  <thead><tr><th>Case</th><th>recall@5 hybrid → rerank</th><th>First-gold rank hybrid → rerank</th><th>Difficulty</th></tr></thead>
+  <tbody>
+    <tr><td>q026</td><td class="num">0.7500 → 0.5000</td><td class="num">2 → 1</td><td>hard</td></tr>
+    <tr><td>q043</td><td class="num">1.0000 → 0.0000</td><td class="num">5 → 8</td><td>hard</td></tr>
+  </tbody>
+</table>
+<p>q026 is a multi-gold case: its first relevant chunk moves up while a second gold chunk falls out of the top 5; q043 is the one clean new top-5 miss. q048 is not a recall@5 regression: its gold chunk moves from absent in the hybrid window to rank 10 with reranking, still outside the top 5. The recommendation in the source documents is quality-first opt-in with <code>NEXORA_ENABLE_RERANK=true</code> and <code>NEXORA_RERANK_TOP_N=20</code>; <code>NEXORA_ENABLE_RERANK=false</code> remains the default, and the study explicitly did not flip it.</p>
+
+<figure>
+  <img src="assets/documents.jpg" alt="SPA documents page listing five documents and thirty chunks">
+  <figcaption>Figure 6 — Documents page: five documents in the corpus, 30 chunks total; uploads are deduplicated by SHA-256.</figcaption>
+</figure>
+<figure>
+  <img src="assets/evaluation.jpg" alt="SPA evaluation page showing the golden set and run controls">
+  <figcaption>Figure 7 — Evaluation page: the 48-case golden set with run controls and metric cards.</figcaption>
+</figure>
+<figure>
+  <img src="assets/traces.jpg" alt="SPA traces page with provider, confidence and latency columns">
+  <figcaption>Figure 8 — Traces page: query traces with provider, confidence and latency; node durations and validation reasons load on demand.</figcaption>
+</figure>
+
+<h2>Testing and end-to-end validation</h2>
+<p>The last full local verification run (2026-11-30) returned <strong>658 passed, 4 skipped</strong> with zero failures. Lint (<code>ruff check</code> and <code>ruff format --check</code>) and type checking (<code>mypy src</code>) are separate hard CI steps, not inside pytest; <code>make check</code> runs lint, typecheck and tests in that order. The suite runs entirely offline with the hash embedder and mock provider; four layers cover unit, integration, API/UI, and evaluation/tooling. <code>python scripts/dev_check.py</code> reported <code>RESULT: PASS (7/7 checks, 0 warning(s))</code> with 30/30 packages installed and 49 settings fields. A local uvicorn smoke test returned <code>GET /health</code> 200 with 5 documents, 30 chunks and only <code>mock</code> available, and <code>POST /api/v1/query</code> 200 with 3 verified citations, <code>confidence = 0.7201</code>, <code>abstained = false</code> and <code>latency_ms = 553.2114</code>.</p>
+<p>The deterministic mock run of <code>scripts/run_eval.py --provider mock --limit 48</code> completed 48/48 cases with 0 errors — this is the explicitly labelled <strong>mock plumbing run</strong>, validating trace persistence, metric extraction, aggregation, citation checks and the SQLite/JSON report trail, <em>not answer quality</em>. Its measured values (recall@k 0.9045, mrr 0.6431, ndcg@k 0.7026, faithfulness 0.8021, abstention_accuracy 0.6458, n = 48 for each) are harness checks; 2/48 cases passed the combined verdict.</p>
+<p>Browser E2E validation used Playwright driving locally installed Chrome, with no browser downloaded and no paid service. <code>docs/MCP_TESTING.md</code> records that <strong>no MCP server was available or used</strong>, so this is not an MCP test suite; see <a href="../MCP_TESTING.md">../MCP_TESTING.md</a>. The SPA run used a single 1440×900 desktop viewport (the legacy Streamlit capture used 1280×800), Chrome only. Observed steps included the grounded refund answer with one verified citation, the sources drawer, an out-of-scope question producing the fixed abstention message, SHA-256 dedupe on repeat upload, and the traces page (newest row: confidence 0.6568, ~77 ms).</p>
+<p>Two bugs were found by the E2E run, not by unit or API suites:</p>
+<ol>
+  <li><strong>SPA blank page from a sandbox CSP.</strong> The strict API policy, including <code>sandbox</code>, was also sent on the SPA HTML document, so the browser blocked the app's own module script and stylesheet. Fixed by emitting a separate document policy for HTML documents (same-origin scripts, styles, images, fonts and <code>connect-src</code>, no <code>sandbox</code>) while JSON API responses keep the strict sandboxed policy.</li>
+  <li><strong>Retired Gemini model id → HTTP 404.</strong> A stale local model setting caused every answer to fall through to the deterministic mock fallback. The demo run used a runtime override to a current model id, which is also the code default and the shipped example value; the local file is ignored by version control and still carries the retired id, so a current id must be configured before relying on real inference.</li>
+</ol>
+<p>Not covered by the browser run: cross-browser testing, mobile viewports, authenticated deployments (v1 has no auth), SPA delete/re-ingest assertions, load or concurrency testing, and an automated accessibility audit.</p>
+
+<h2>Engineering decisions</h2>
+<p>Nine dated ADRs constrain the architecture (<code>docs/DECISIONS.md</code>); all are dated 2026-11-24 and marked accepted.</p>
+<ul>
+  <li><strong>ADR-001 — Local-first, Python-only stack.</strong> Python 3.11+, FastAPI, LangGraph, ChromaDB, rank-bm25 and local sentence-transformers; Streamlit UI rather than a JS SPA in the original record.</li>
+  <li><strong>ADR-002 — Hybrid retrieval with RRF, not learned fusion.</strong> Dense Chroma cosine and sparse BM25Okapi candidates fused with RRF at <code>k=60</code>; parameter-light, deterministic, no training data. Cross-encoder rerank optional and off by default.</li>
+  <li><strong>ADR-003 — Local embeddings with a hash fallback.</strong> <code>BAAI/bge-small-en-v1.5</code> at 384 normalized dimensions; <code>auto</code> falls back to deterministic hashing on a fresh or CPU-only box.</li>
+  <li><strong>ADR-004 — Pluggable LLM providers with a deterministic mock.</strong> One <code>ChatProvider</code> protocol; primary then fallback chain, skipping providers without keys; mock is always the last resort; no key is ever logged.</li>
+  <li><strong>ADR-005 — SQLite for metadata, not as a vector store.</strong> Documents, chunks, query logs and eval runs in SQLite; vectors in Chroma and sparse postings in a BM25 artifact; parameterized SQL only, no ORM.</li>
+  <li><strong>ADR-006 — Fail-closed validation and abstention.</strong> Exact then fuzzy quote verification; unsupported-claim and quote-match ratios gate acceptance; an honest "I don't know" beats a hallucinated citation.</li>
+  <li><strong>ADR-007 — Untrusted text is data, never instructions.</strong> Delimited, labeled passages; sanitized filenames; rejected path traversal; checked upload size and extension.</li>
+  <li><strong>ADR-008 — Staged delivery, frozen contracts.</strong> Stage 1 fixes configuration and data contracts; later stages own disjoint modules; schema field names are frozen and changes require a new ADR.</li>
+  <li><strong>ADR-009 — No auth, no multi-tenancy, no GPU requirement in v1.</strong> Single-user local deployment; CPU is the baseline; no paid APIs — free-tier, user-supplied or mock providers only.</li>
+</ul>
+<p>Implementation notes recorded after those ADRs: the canonical domain models live in <code>src/nexora/models.py</code>; the retrieval entry point is the <code>HybridRetriever.retrieve</code> instance method with the stack factory in <code>indexing/service.py</code>; the LLM cache is an in-memory LRU; <code>repair</code> returns to <code>validate_citations</code>, not <code>generate</code>; and a <code>screen_passages</code> node was inserted between <code>retrieve</code> and <code>grade</code>.</p>
+
+<h2>Limitations and future work</h2>
+<h3>Honest limitations</h3>
+<ul>
+  <li>No OCR: scanned or image-only PDFs yield no text and cannot be answered. No image, audio or video ingestion.</li>
+  <li>No token streaming: <code>stream</code> is accepted but ignored; responses arrive complete.</li>
+  <li>No authentication, authorization or multi-tenancy; single local user only. Do not expose publicly.</li>
+  <li>Real-provider answer quality is measured on a partial 41/48-row Gemini set because upstream 503s prevented a clean full run. Only Gemini was exercised; other providers/models were unavailable. q030 remains a retrieval-depth miss (gold chunk fused #8, reranked #10, outside top-6).</li>
+  <li>Retrieval numbers are model-independent, and mock end-to-end numbers validate plumbing, not answer quality. <code>answer_similarity</code> and <code>answer_contains_expected</code> are lexical proxies; the diagnostic metrics do not change the verdict.</li>
+  <li>Seven benchmark cases fail <code>citation_recall</code> because golden <code>must_cite_filenames</code> names one document while the cited document contains the fact verbatim — a metric limitation; the gold set is deliberately unchanged.</li>
+  <li>Confidence is a heuristic weighted sum capped at <code>0.95</code>, not a calibrated probability.</li>
+  <li>The numeric guard is deliberately fail-closed and can over-abstain on a quantity split across two chunk sentences. Regex injection detection is heuristic and can be evaded; quote verification proves provenance, not relevance; containment support is not entailment.</li>
+  <li>Chunk-id drift: golden <code>relevant_chunk_ids</code> come from the real chunker; any change to chunk size, overlap, tokenizer or loaders requires regenerating the golden set.</li>
+  <li>Upload sniffing reads only the first 4 KB; <code>hash_ip</code> protects logs but does not authenticate users; per-IP limits can be bypassed by IP rotation.</li>
+  <li><code>Dockerfile</code> and <code>docker-compose.yml</code> are provided but were <strong>not built</strong> in this development environment — the <code>docker</code> command was unavailable. Treat the container path as untested. No GPU was used in the rerank study.</li>
+</ul>
+<h3>Future work (no committed timeline)</h3>
+<ul>
+  <li>OCR for scanned PDFs, which the current loaders cannot read.</li>
+  <li>Token streaming, which the API contract accepts but does not implement.</li>
+  <li>A semantic or judge-based answer metric to replace the lexical proxy.</li>
+  <li>Configurable prompt-injection policies beyond the current medium/high rule.</li>
+  <li>Multi-user authentication with tenant isolation.</li>
+  <li>A complete clean 48-case real-provider baseline after a quota reset or another working provider; an incremental marker-hygiene fix landed after the merged rows were measured and is not included in them.</li>
+</ul>
+
+<h2>Appendix</h2>
+<h3>API surface</h3>
+<table>
+  <caption>Table 12 — HTTP surface (verbatim paths and methods from <code>docs/API.md</code>)</caption>
+  <thead><tr><th>Method</th><th>Path</th><th>Purpose</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET</code></td><td><code>/health</code></td><td>Status, version, counts, embedder and available providers</td></tr>
+    <tr><td><code>POST</code> / <code>GET</code></td><td><code>/api/v1/documents</code></td><td>Upload (multipart, tags; 201, or 200 on dedupe) / list</td></tr>
+    <tr><td><code>GET</code> / <code>DELETE</code></td><td><code>/api/v1/documents/{doc_id}</code></td><td>Metadata / delete</td></tr>
+    <tr><td><code>GET</code></td><td><code>/api/v1/documents/{doc_id}/chunks</code></td><td>Page through stored chunks</td></tr>
+    <tr><td><code>POST</code></td><td><code>/api/v1/query</code></td><td>Grounded answer or abstention</td></tr>
+    <tr><td><code>GET</code></td><td><code>/api/v1/traces</code>, <code>/api/v1/traces/{trace_id}</code></td><td>Trace list / node spans and validation detail</td></tr>
+    <tr><td><code>GET</code></td><td><code>/api/v1/system/info</code>, <code>/api/v1/system/stats</code></td><td>Redacted settings, provider health, usage aggregates</td></tr>
+    <tr><td><code>POST</code> / <code>GET</code></td><td><code>/api/v1/evaluation/run</code>, <code>/runs</code>, <code>/runs/{id}</code></td><td>Start (202), list and poll evaluation runs</td></tr>
+    <tr><td><code>GET</code></td><td><code>/api/v1/evaluation/dataset</code>, <code>/metrics/definitions</code></td><td>Golden-set summary and metric descriptions</td></tr>
+    <tr><td><code>GET</code></td><td><code>/docs</code>, <code>/openapi.json</code></td><td>Swagger UI / OpenAPI JSON</td></tr>
+  </tbody>
+</table>
+<p>Every non-2xx body uses <code>{"error":{"code":...,"message":...,"details":{...}}}</code>; internal messages and file contents are never returned. Headers include <code>X-Content-Type-Options: nosniff</code>, <code>X-Frame-Options: DENY</code> and <code>Referrer-Policy: no-referrer</code>, plus a strict CSP on every path except the API docs routes.</p>
+<h3>Configuration groups (names and defaults only)</h3>
+<p>All variables use the <code>NEXORA_</code> prefix and have defaults, so the service starts with zero configuration (49 settings fields in the current build). The three list-valued variables accept comma-separated values or JSON arrays. No secret values are reproduced here.</p>
+<table>
+  <caption>Table 13 — Configuration groups (<code>docs/ARCHITECTURE.md</code> §10)</caption>
+  <thead><tr><th>Group</th><th>Variable names and defaults</th></tr></thead>
+  <tbody>
+    <tr><td>Application</td><td><code>NEXORA_APP_NAME=Nexora</code>, <code>NEXORA_ENVIRONMENT=dev</code>, <code>NEXORA_DEBUG=false</code>, <code>NEXORA_DATA_DIR=data</code></td></tr>
+    <tr><td>API</td><td><code>NEXORA_API_HOST=127.0.0.1</code>, <code>NEXORA_API_PORT=8000</code>, <code>NEXORA_API_BASE_URL=http://127.0.0.1:8000</code>, <code>NEXORA_CORS_ORIGINS=["http://localhost:8501"]</code></td></tr>
+    <tr><td>Uploads</td><td><code>NEXORA_MAX_UPLOAD_MB=25</code>, <code>NEXORA_ALLOWED_EXTENSIONS=.pdf,.docx,.txt,.md,.html,.htm</code></td></tr>
+    <tr><td>Chunking</td><td><code>NEXORA_CHUNK_SIZE=800</code>, <code>NEXORA_CHUNK_OVERLAP=120</code>, <code>NEXORA_MIN_CHUNK_CHARS=40</code></td></tr>
+    <tr><td>Embeddings</td><td><code>NEXORA_EMBEDDING_BACKEND=auto</code>, <code>NEXORA_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5</code>, <code>NEXORA_EMBEDDING_DIM=384</code>, <code>NEXORA_EMBEDDING_BATCH_SIZE=32</code></td></tr>
+    <tr><td>Index and retrieval</td><td><code>NEXORA_VECTOR_STORE=chroma</code>, <code>NEXORA_COLLECTION_NAME=nexora_chunks</code>, <code>NEXORA_DENSE_TOP_K=20</code>, <code>NEXORA_SPARSE_TOP_K=20</code>, <code>NEXORA_FINAL_TOP_K=6</code>, <code>NEXORA_RRF_K=60</code></td></tr>
+    <tr><td>Rerank</td><td><code>NEXORA_ENABLE_RERANK=false</code>, <code>NEXORA_RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2</code>, <code>NEXORA_RERANK_TOP_N=20</code> (internal default when enabled)</td></tr>
+    <tr><td>LLM</td><td><code>NEXORA_LLM_PRIMARY=gemini</code>, <code>NEXORA_LLM_FALLBACK=openrouter,opencode,nvidia,mock</code>, <code>NEXORA_LLM_TEMPERATURE=0.1</code>, <code>NEXORA_LLM_MAX_TOKENS=1024</code>, <code>NEXORA_LLM_TIMEOUT_S=60</code>, <code>NEXORA_LLM_MAX_RETRIES=2</code>, <code>NEXORA_LLM_CACHE_ENABLED=true</code>; provider key variables are blank by default</td></tr>
+    <tr><td>Limits and graph</td><td><code>NEXORA_RATE_LIMIT_PER_MINUTE=30</code>, <code>NEXORA_RATE_LIMIT_BURST=10</code>, <code>NEXORA_MAX_GRAPH_RETRIEVAL_LOOPS=2</code>, <code>NEXORA_ENABLE_QUERY_REWRITE=true</code></td></tr>
+    <tr><td>Logging and traces</td><td><code>NEXORA_LOG_LEVEL=INFO</code>, <code>NEXORA_LOG_JSON=true</code>, <code>NEXORA_TRACE_DIR=&lt;data_dir&gt;/traces</code></td></tr>
+  </tbody>
+</table>
+<h3>Reproduction commands</h3>
+<pre><code># From the repository root, with the project venv (PowerShell)
+$env:PYTHONPATH='src'
+.\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend sentence_transformers
+.\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend hash
+.\.venv\Scripts\python.exe scripts/run_ablation.py --embedding-backend sentence_transformers --rerank
+.\.venv\Scripts\python.exe scripts/run_eval.py --provider mock --limit 48
+
+# Local gates and seeded demo
+make check          # ruff, mypy, pytest in that order
+make demo           # seed five sample documents (30 chunks), idempotent
+make golden         # regenerate byte-stable golden set after a chunker change
+
+# Fully offline mode (no model download, no API key)
+$env:NEXORA_EMBEDDING_BACKEND='hash'
+$env:NEXORA_LLM_PRIMARY='mock'</code></pre>
+<p class="small">Real-provider runs require working free-tier credentials supplied as environment variables to the measurement process; they are not reproducible from committed files, and the merged 41/48 set is a partial measurement, not a single clean run. See <code>docs/RESULTS_LLM.md</code> for exact run ids and provenance.</p>
+
+<h2>Figures and tables</h2>
+<ul class="figlist">
+  <li>Figure 1 — End-to-end architecture: ingest → chunk → embed/index → hybrid retrieval → rerank → LangGraph → validation → API/UI.</li>
+  <li>Figure 2 — Retrieval fusion path: dense and sparse legs, RRF at <code>k=60</code>, hydration, optional rerank, top 6.</li>
+  <li>Figure 3 — LangGraph state machine: both loops and the terminal abstain node.</li>
+  <li>Figure 4 — SPA grounded answer with verified citation.</li>
+  <li>Figure 5 — SPA sources drawer with the verbatim quote.</li>
+  <li>Figure 6 — SPA documents page: five documents, 30 chunks.</li>
+  <li>Figure 7 — SPA evaluation page: golden set and run controls.</li>
+  <li>Figure 8 — SPA traces page: provider, confidence and latency.</li>
+  <li>Table 1 — Key figures · Table 2 — Technology stack · Table 3 — Workflow nodes · Table 4 — Verified thresholds · Table 5 — Metric formulas.</li>
+  <li>Table 6 — Dense/sparse/hybrid (BGE) · Table 7 — Hash fallback · Table 8 — Hybrid vs hybrid+rerank · Table 9 — Like-for-like 39-id comparison.</li>
+  <li>Table 10 — Controlled rerank latency windows · Table 11 — Recall@5 regressions · Table 12 — API surface · Table 13 — Configuration groups.</li>
+</ul>
+<p class="small">All screenshots were captured from the running SPA and downscaled for print; the report is a single self-contained HTML file with inline CSS and inline SVG, and loads no external fonts, scripts or stylesheets.</p>
+
+</body>
+</html>

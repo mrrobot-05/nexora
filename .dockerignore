@@ -19,6 +19,11 @@ data/*.db
 data/*.db-*
 reports/
 
+# JS toolchains and build outputs (recreated locally, never copied into the image)
+web/node_modules/
+web/dist/
+tools/e2e/node_modules/
+
 # Python caches and tool state
 __pycache__/
 *.py[cod]
