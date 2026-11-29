@@ -97,8 +97,8 @@ def collect() -> dict[str, Any]:
     checks.append(
         Check(
             "python",
-            version >= (3, 11),
-            f"{python_version} (requires >= 3.11)",
+            version >= (3, 12),
+            f"{python_version} (requires >= 3.12)",
         )
     )
 

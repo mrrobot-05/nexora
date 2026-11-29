@@ -5,7 +5,7 @@ platform. Keep changes focused and respect the constraints below.
 
 ## Development setup
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv venv .venv

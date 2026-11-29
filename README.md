@@ -4,7 +4,7 @@ Nexora is a local-first document question-answering service. It retrieves eviden
 
 **Verified status:** `658 passed, 4 skipped` on the full test suite, verified on 2026-11-30; real-inference answer quality has **41/48** case coverage from a merged Gemini run (`wrong_fact = 0`, `under_abstention = 0`) — this is not a clean 48-case real evaluation.
 
-![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white) ![Streamlit](https://img.shields.io/badge/Streamlit-legacy-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-658%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
+![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-service-009485?logo=fastapi&logoColor=white) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-1B365D) ![Chroma](https://img.shields.io/badge/Chroma-vector%20index-F1603E) ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white) ![Streamlit](https://img.shields.io/badge/Streamlit-legacy-FF4B4B?logo=streamlit&logoColor=white) ![tests](https://img.shields.io/badge/tests-658%20passed%2C%204%20skipped-brightgreen) ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (ruff, mypy, pytest and the SPA typecheck/build); no dynamic status badge is embedded here.
 
@@ -12,7 +12,7 @@ All badges are static. A CI workflow is included at `.github/workflows/ci.yml` (
 
 | Layer | What is in the box |
 | --- | --- |
-| Stack | Python 3.11+, uv, GNU make, FastAPI, React 19, TypeScript, Vite, Tailwind, Streamlit |
+| Stack | Python 3.12+, uv, GNU make, FastAPI, React 19, TypeScript, Vite, Tailwind, Streamlit |
 | Retrieval | BGE `bge-small-en-v1.5` (384-d) dense + BM25 sparse, RRF `k=60`, 20+20 candidates → top 6; optional cross-encoder rerank (off by default) |
 | Workflow | LangGraph: parse → retrieve → screen → grade ⇄ rewrite → generate → validate ⇄ repair → finalize / abstain |
 | LLM | Gemini → OpenRouter → OpenCode → NVIDIA → deterministic mock; no paid APIs |
@@ -250,7 +250,7 @@ All document text is untrusted. The defence layers, in order:
 
 | Technology | Why it is here |
 | --- | --- |
-| Python 3.12.14 (3.11+) | Single language for ingestion, graph, API, UI and evaluation tooling |
+| Python 3.12.14 (3.12+) | Single language for ingestion, graph, API, UI and evaluation tooling |
 | FastAPI | Typed HTTP contract, OpenAPI schema and Pydantic request/response validation |
 | LangGraph | Explicit state machine for the grade/rewrite and validate/repair loops and terminal abstention |
 | Chroma + rank-bm25 | Two incomparable retrieval legs; both indexes are rebuildable from SQLite |
@@ -264,7 +264,7 @@ All document text is untrusted. The defence layers, in order:
 
 ## Quickstart
 
-**Set up once, then run.** Prerequisites: Python 3.11 or newer (developed on 3.12.14) and [uv](https://docs.astral.sh/uv/); roughly 2 GB of free disk for the virtualenv and embedding model (measured here: 1,526.5 MB for `.venv`, 128.3 MB for the cached BGE model); no GPU and no paid API key (CPU is the baseline); GNU `make` for these shortcuts (on Windows, run `make` from Git Bash/MSYS, or use the PowerShell commands below).
+**Set up once, then run.** Prerequisites: Python 3.12 or newer (developed on 3.12.14) and [uv](https://docs.astral.sh/uv/); roughly 2 GB of free disk for the virtualenv and embedding model (measured here: 1,526.5 MB for `.venv`, 128.3 MB for the cached BGE model); no GPU and no paid API key (CPU is the baseline); GNU `make` for these shortcuts (on Windows, run `make` from Git Bash/MSYS, or use the PowerShell commands below).
 
 ```bash
 # setup once

@@ -4,7 +4,7 @@ Short, dated decisions that constrain the architecture in `ARCHITECTURE.md`.
 
 ## ADR-001 — Local-first, Python-only stack
 **Date:** 2026-11-24 · **Status:** accepted
-Use Python 3.11+, FastAPI, LangGraph, ChromaDB, rank-bm25 and local
+Use Python 3.12+, FastAPI, LangGraph, ChromaDB, rank-bm25 and local
 sentence-transformers. One language keeps the RAG pipeline debuggable and avoids a
 service mesh. UI is Streamlit (Python), not a JS SPA.
 

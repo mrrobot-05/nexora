@@ -51,7 +51,7 @@ def test_dockerfile_has_hardening_primitives() -> None:
     assert re.search(r"^HEALTHCHECK\b", text, re.M), "missing HEALTHCHECK"
     assert re.search(r"^EXPOSE\s+8000\s*$", text, re.M), "missing EXPOSE 8000"
     assert "127.0.0.1:8000/health" in text
-    assert "FROM python:3.11-slim AS builder" in text
+    assert "FROM python:3.12-slim AS builder" in text
 
 
 def test_env_example_documents_every_settings_field() -> None:

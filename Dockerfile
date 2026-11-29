@@ -3,9 +3,10 @@
 # via a command override in docker-compose.yml.
 #
 # Base image is pinned by TAG, not by digest: no digest was resolvable when this
-# file was authored, so none is invented here. Python 3.11 is chosen because the
-# torch (pulled in transitively by sentence-transformers) publishes wheels for it.
-FROM python:3.11-slim AS builder
+# file was authored, so none is invented here. Python 3.12 matches the pinned
+# requirements (numpy, scipy and networkx require >=3.12) and is the version the
+# torch wheels and the recorded results were produced on.
+FROM python:3.12-slim AS builder
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -22,7 +23,7 @@ RUN python -m pip install --upgrade pip \
     && python -m pip install -r requirements.txt
 
 # --- runtime ---------------------------------------------------------------
-FROM python:3.11-slim AS runtime
+FROM python:3.12-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
