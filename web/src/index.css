@@ -1,0 +1,186 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --nx-bg: #0b0f14;
+  --nx-panel: #111826;
+  --nx-raised: #16202f;
+  --nx-border: #1f2a3a;
+  --nx-text: #e6edf7;
+  --nx-muted: #8a97a8;
+  --nx-accent: #2dd4bf;
+  --nx-danger: #f87171;
+  --nx-warning: #fbbf24;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  @apply bg-bg text-text font-sans antialiased;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--nx-border) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--nx-border);
+  border-radius: 9999px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--nx-accent);
+  outline-offset: 2px;
+}
+
+/* Loading placeholders. Subtle enough not to compete with real content. */
+@keyframes nx-shimmer {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.nx-skeleton {
+  background: var(--nx-raised);
+  animation: nx-shimmer 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-skeleton {
+    animation: none;
+  }
+}
+
+/* Indeterminate evaluation progress: the API does not expose per-case counts. */
+@keyframes nx-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.nx-progress-bar {
+  animation: nx-indeterminate 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-progress-bar {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+
+/* Table cells keep long, untrusted text from widening the layout. */
+.nx-cell-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Markdown answer typography — deliberately hand-rolled to avoid a second
+   Tailwind plugin and to keep model-generated HTML out of the DOM entirely. */
+.answer-markdown {
+  @apply text-[0.9375rem] leading-relaxed;
+  overflow-wrap: anywhere;
+}
+
+.answer-markdown p {
+  margin: 0 0 0.75rem;
+}
+
+.answer-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.answer-markdown ul,
+.answer-markdown ol {
+  margin: 0.5rem 0 0.75rem;
+  padding-left: 1.35rem;
+}
+
+.answer-markdown ul {
+  list-style: disc;
+}
+
+.answer-markdown ol {
+  list-style: decimal;
+}
+
+.answer-markdown li {
+  margin: 0.2rem 0;
+}
+
+.answer-markdown li::marker {
+  color: var(--nx-muted);
+}
+
+.answer-markdown strong {
+  @apply font-semibold text-text;
+}
+
+.answer-markdown em {
+  font-style: italic;
+}
+
+.answer-markdown code {
+  @apply rounded bg-raised px-1 py-0.5 font-mono text-[0.85em];
+  color: var(--nx-accent);
+}
+
+.answer-markdown pre {
+  @apply my-3 overflow-x-auto rounded-lg border border-border bg-raised p-3 text-xs;
+}
+
+.answer-markdown pre code {
+  @apply bg-transparent p-0;
+  color: inherit;
+}
+
+.answer-markdown blockquote {
+  @apply my-3 border-l-2 border-border pl-3 text-muted;
+}
+
+.answer-markdown h1,
+.answer-markdown h2,
+.answer-markdown h3 {
+  @apply mb-2 mt-4 font-semibold text-text;
+}
+
+.answer-markdown h1 {
+  @apply text-lg;
+}
+
+.answer-markdown h2 {
+  @apply text-base;
+}
+
+.answer-markdown h3 {
+  @apply text-sm;
+}
+
+.answer-markdown a {
+  color: var(--nx-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
