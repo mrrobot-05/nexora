@@ -12,7 +12,7 @@ import json
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
-from typing import Any, TypeVar
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -43,8 +43,6 @@ except ModuleNotFoundError:  # pragma: no cover - `streamlit run frontend/app.py
         status_tone,
         summarise_validation,
     )
-
-T = TypeVar("T")
 
 BADGE_TONES = {
     "success": "green",
@@ -235,7 +233,7 @@ def _render_error(exc: ApiError, label: str) -> None:
     )
 
 
-def safe_call(label: str, fn: Callable[[], T]) -> T | None:
+def safe_call[T](label: str, fn: Callable[[], T]) -> T | None:
     """Guard an API call: show a readable error card and return None."""
     try:
         return fn()
